@@ -46,16 +46,22 @@ export default function PopupSpedizioni() {
                     ×
                 </button>
 
-                <div className="popup-spedizioni__eyebrow">AVVISO SPEDIZIONI</div>
+                <div className="popup-spedizioni__eyebrow">AVVISO SPEDIZIONI BLACK FRIDAY</div>
 
                 <div className="popup-spedizioni__titleWrap">
-                    <span className="diamond_small" aria-hidden="true" />
+                    {/* <span className="diamond_small" aria-hidden="true" /> */}
 
                     <h2 className="popup-spedizioni__title">
-                        TUTTI GLI ORDINI EFFETTUATI DAL 09/11 AL 10/11 VERRANNO SPEDITI IL 11/11
+                        <span style={{ display: "block" }}>
+                            ALCUNI PRODOTTI SONO MOMENTANEAMENTE SOLD OUT, MA ACQUISTABILI IN PREORDINE.
+                        </span>
+
+                        <span style={{ display: "block", marginTop: "10px" }}>
+                            GLI ORDINI CONTENENTI QUESTI PRODOTTI SARANNO SPEDITI NON APPENA DISPONIBILI, ENTRO E NON OLTRE IL 9 DICEMBRE 2026.
+                        </span>
                     </h2>
 
-                    <span className="diamond_small" aria-hidden="true" />
+                    {/* <span className="diamond_small" aria-hidden="true" /> */}
                 </div>
 
                 {SHOW_RESTOCK ? (

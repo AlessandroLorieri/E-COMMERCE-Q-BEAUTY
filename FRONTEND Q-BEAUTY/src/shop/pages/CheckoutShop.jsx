@@ -5,6 +5,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import BrandSpinner from "../components/BrandSpinner";
 import Seo from "../../components/Seo";
+import PopupSpedizioni from "../../components/PopupSpedizioni";
+
 
 import "./CheckoutShop.css";
 
@@ -972,6 +974,8 @@ export default function CheckoutShop() {
                 canonical="/shop/checkout"
                 noindex
             />
+
+            <PopupSpedizioni />
 
             <div className="container py-4 shop-checkout" style={{ maxWidth: 820 }}>
                 <div className="d-flex justify-content-between align-items-center mb-3">
