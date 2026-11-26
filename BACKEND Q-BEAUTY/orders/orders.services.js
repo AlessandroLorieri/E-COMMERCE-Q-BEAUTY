@@ -22,15 +22,21 @@ const BULK_DISCOUNT_RATE = 0.25;
 const PARTNER_DISCOUNT_MIN_PIECES = 30;
 const PARTNER_DISCOUNT_RATE = 0.30;
 
-const SET_BULK_EQUIVALENT_QTY = 3;
-const SET_FULL_PRICE_CENTS = 6770;
 
 const SET_PRODUCT_ID = "SET EXPERIENCE";
+const KIT_PRODUCT_ID = "KIT SALON EXPERIENCE";
+
 const SET_COMPONENT_IDS = [
     "CREMA IDRATANTE CHERATOLITICA",
     "BURRO EMOLLIENTE",
     "SPRAY IGIENIZZANTE",
 ];
+
+const KIT_COMPONENT_IDS = [
+    ...SET_COMPONENT_IDS,
+    "KERATO5",
+];
+
 
 const ALLOWED_COUNTRY = "IT";
 
@@ -61,6 +67,17 @@ function normProductId(v) {
 
 const SET_ID_NORM = normProductId(SET_PRODUCT_ID);
 
+
+const BUNDLE_COMPONENTS_BY_ID = new Map([
+    [SET_ID_NORM, SET_COMPONENT_IDS],
+    [normProductId(KIT_PRODUCT_ID), KIT_COMPONENT_IDS],
+]);
+
+function getBundleComponentIds(productId) {
+    return BUNDLE_COMPONENTS_BY_ID.get(normProductId(productId)) || null;
+}
+
+
 function buildStockMovements(items = []) {
     const map = new Map();
 
@@ -77,14 +94,18 @@ function buildStockMovements(items = []) {
 
         if (!slug || qty <= 0) continue;
 
-        if (normProductId(slug) === SET_ID_NORM) {
-            for (const componentId of SET_COMPONENT_IDS) {
+
+        const componentIds = getBundleComponentIds(slug);
+
+        if (componentIds) {
+            for (const componentId of componentIds) {
                 add(componentId, qty);
             }
             continue;
         }
 
         add(slug, qty);
+
     }
 
     return Array.from(map.entries()).map(([productId, qty]) => ({ productId, qty }));
@@ -405,19 +426,25 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
 
     const products = await getProductsByIds(ids);
 
-    const needsSetComponents = products.some(
-        (p) => normProductId(p?.productId) === SET_ID_NORM
-    );
 
-    const setComponentProducts = needsSetComponents
+    const requiredBundleComponents = [
+        ...new Set(
+            products.flatMap(
+                (p) => getBundleComponentIds(p?.productId) || []
+            )
+        ),
+    ];
+
+    const bundleComponentProducts = requiredBundleComponents.length
         ? await Product.find({
             isActive: true,
-            productId: { $in: SET_COMPONENT_IDS },
+            productId: { $in: requiredBundleComponents },
         }).lean()
         : [];
 
     const map = new Map();
-    for (const p of [...products, ...setComponentProducts]) {
+    for (const p of [...products, ...bundleComponentProducts]) {
+
         if (p?._id) map.set(String(p._id), p);
         if (p?.productId) {
             map.set(String(p.productId), p);
@@ -432,25 +459,35 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
         throw err;
     }
 
-    if (needsSetComponents) {
-        const missingSetComponents = SET_COMPONENT_IDS.filter((id) => !map.has(normProductId(id)));
-        if (missingSetComponents.length) {
+
+    for (const product of products) {
+        const componentIds = getBundleComponentIds(product?.productId);
+
+        if (!componentIds) continue;
+
+        const missingComponents = componentIds.filter(
+            (id) => !map.has(normProductId(id))
+        );
+
+        if (missingComponents.length) {
             const err = new Error("Stock insufficiente");
             err.status = 409;
             err.errors = {
                 stock: {
-                    [SET_PRODUCT_ID]: "Set non disponibile",
+                    [product.productId]: "Kit non disponibile",
                 },
             };
             throw err;
         }
     }
 
+
     const resolvedItems = items.map((i) => {
         const p = map.get(i.productId) || map.get(normProductId(i.productId));
 
+
         const slug = p.productId ? String(p.productId) : null;
-        const isSet = normProductId(slug) === SET_ID_NORM;
+        const isBundle = Boolean(getBundleComponentIds(slug));
 
         const originalUnitPriceCents = Number(p.priceCents);
 
@@ -462,16 +499,45 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
 
         let baseUnitPriceCents = originalUnitPriceCents;
 
-        if (isSet) {
-            baseUnitPriceCents = user.customerType === "piva" ? 5400 : 6000;
+        if (isBundle && user.customerType === "piva") {
+            const pivaPrice = p.pivaPriceCents == null
+                ? NaN
+                : Number(p.pivaPriceCents);
+
+            if (!Number.isInteger(pivaPrice) || pivaPrice < 0) {
+                const err = new Error(`Prezzo P.IVA non configurato per ${p.name}`);
+                err.status = 409;
+                throw err;
+            }
+
+            baseUnitPriceCents = pivaPrice;
         }
 
-        const salePriceCents = Number(p.salePriceCents);
+        const compareAtPrice = p.compareAtPriceCents == null
+            ? NaN
+            : Number(p.compareAtPriceCents);
+
+        const bundleFullPriceCents =
+            isBundle &&
+                Number.isInteger(compareAtPrice) &&
+                compareAtPrice >= originalUnitPriceCents
+                ? compareAtPrice
+                : originalUnitPriceCents;
+
+        const salePriceCents = p.salePriceCents == null
+            ? NaN
+            : Number(p.salePriceCents);
+
         const saleCanApply =
             Boolean(p.saleEnabled) &&
-            Number.isFinite(salePriceCents) &&
+            Number.isInteger(salePriceCents) &&
             salePriceCents >= 0 &&
-            salePriceCents < baseUnitPriceCents;
+            (
+                isBundle
+                    ? salePriceCents <= baseUnitPriceCents
+                    : salePriceCents < baseUnitPriceCents
+            );
+
 
         let unitPriceCents = saleCanApply
             ? Math.trunc(salePriceCents)
@@ -486,8 +552,13 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
             name: p.name,
             qty: i.qty,
 
+
             originalUnitPriceCents: Math.trunc(originalUnitPriceCents),
             baseUnitPriceCents: Math.trunc(baseUnitPriceCents),
+            ...(isBundle ? {
+                bundleFullPriceCents: Math.trunc(bundleFullPriceCents)
+            } : {}),
+
 
             saleApplied: saleCanApply,
             salePriceCents: saleCanApply ? Math.trunc(salePriceCents) : null,
@@ -522,11 +593,14 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
         }
     }
 
+
     const bulkPiecesCount = resolvedItems.reduce((sum, it) => {
         const qty = Number(it.qty || 0);
-        const isSetLine = normProductId(it.productSlug || "") === SET_ID_NORM;
-        return sum + (isSetLine ? qty * SET_BULK_EQUIVALENT_QTY : qty);
+        const bundleComponents = getBundleComponentIds(it.productSlug);
+
+        return sum + qty * (bundleComponents?.length || 1);
     }, 0);
+
 
     const bulkDiscountActive = bulkPiecesCount >= BULK_DISCOUNT_MIN_PIECES;
 
@@ -569,19 +643,24 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
             bulkPiecesCount >= PARTNER_DISCOUNT_MIN_PIECES;
     }
 
-    const shouldUseFullSetPriceForGlobalDiscount = bulkDiscountActive || partnerDiscountActive;
 
-    if (shouldUseFullSetPriceForGlobalDiscount) {
+    const shouldUseFullBundlePriceForGlobalDiscount =
+        bulkDiscountActive || partnerDiscountActive;
+
+    if (shouldUseFullBundlePriceForGlobalDiscount) {
         for (const it of resolvedItems) {
-            const isSetLine = normProductId(it.productSlug || "") === SET_ID_NORM;
+            const isBundleLine = Boolean(
+                getBundleComponentIds(it.productSlug)
+            );
 
-            if (partnerDiscountActive) {
-                const originalUnitPrice = isSetLine
-                    ? SET_FULL_PRICE_CENTS
+            if (partnerDiscountActive || bulkDiscountActive) {
+                const originalUnitPrice = isBundleLine
+                    ? Number(it.bundleFullPriceCents)
                     : Number(it.originalUnitPriceCents);
 
                 it.unitPriceCents = Math.trunc(originalUnitPrice);
-                it.lineTotalCents = it.unitPriceCents * (Number(it.qty) || 1);
+                it.lineTotalCents =
+                    it.unitPriceCents * (Number(it.qty) || 1);
 
                 it.saleApplied = false;
                 it.salePriceCents = null;
@@ -589,9 +668,10 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
                 continue;
             }
 
-            if (shouldUseFullSetPriceForGlobalDiscount && isSetLine) {
-                it.unitPriceCents = SET_FULL_PRICE_CENTS;
-                it.lineTotalCents = SET_FULL_PRICE_CENTS * (Number(it.qty) || 1);
+            if (isBundleLine) {
+                it.unitPriceCents = Number(it.bundleFullPriceCents);
+                it.lineTotalCents =
+                    it.unitPriceCents * (Number(it.qty) || 1);
 
                 it.saleApplied = false;
                 it.salePriceCents = null;
@@ -599,23 +679,32 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
         }
     }
 
+
     const subtotalCents = resolvedItems.reduce((sum, it) => {
         return sum + (Number(it.lineTotalCents) || 0);
     }, 0);
 
-    const discountBaseCents = resolvedItems.reduce((sum, it) => {
-        const isSetLine = normProductId(it.productSlug || "") === SET_ID_NORM;
 
-        if (!partnerDiscountActive && it.saleApplied && it.saleBlocksCustomerDiscounts) {
+    const discountBaseCents = resolvedItems.reduce((sum, it) => {
+        const isBundleLine = Boolean(
+            getBundleComponentIds(it.productSlug)
+        );
+
+        if (
+            !partnerDiscountActive &&
+            it.saleApplied &&
+            it.saleBlocksCustomerDiscounts
+        ) {
             return sum;
         }
 
-        if (!shouldUseFullSetPriceForGlobalDiscount && isSetLine) {
+        if (!shouldUseFullBundlePriceForGlobalDiscount && isBundleLine) {
             return sum;
         }
 
         return sum + (Number(it.lineTotalCents) || 0);
     }, 0);
+
 
     let discountRate = 0;
     let globalLabel = null;
@@ -649,23 +738,33 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
         globalDiscountCents = 0;
     }
 
+
     const discountableIdx = [];
+
     for (let i = 0; i < resolvedItems.length; i++) {
         const it = resolvedItems[i];
-        const isSetLine = normProductId(it.productSlug || "") === SET_ID_NORM;
+        const isBundleLine = Boolean(
+            getBundleComponentIds(it.productSlug)
+        );
 
-        if (!partnerDiscountActive && it.saleApplied && it.saleBlocksCustomerDiscounts) {
+        if (
+            !partnerDiscountActive &&
+            it.saleApplied &&
+            it.saleBlocksCustomerDiscounts
+        ) {
             continue;
         }
 
-        if (shouldUseFullSetPriceForGlobalDiscount) {
+        if (shouldUseFullBundlePriceForGlobalDiscount) {
             discountableIdx.push(i);
             continue;
         }
 
-        if (isSetLine) continue;
+        if (isBundleLine) continue;
+
         discountableIdx.push(i);
     }
+
 
     const alloc = new Array(resolvedItems.length).fill(0);
 
@@ -2173,11 +2272,13 @@ async function adminGetSoldProducts({ year, month } = {}) {
         };
     }
 
+
     const componentProducts = await Product.find({
-        productId: { $in: SET_COMPONENT_IDS },
+        productId: { $in: KIT_COMPONENT_IDS },
     })
         .select("productId name")
         .lean();
+
 
     const componentNameMap = new Map(
         componentProducts.map((p) => [
@@ -2232,8 +2333,11 @@ async function adminGetSoldProducts({ year, month } = {}) {
 
             if (!lineKey) continue;
 
-            if (normProductId(lineKey) === SET_ID_NORM) {
-                for (const componentId of SET_COMPONENT_IDS) {
+
+            const bundleComponentIds = getBundleComponentIds(lineKey);
+
+            if (bundleComponentIds) {
+                for (const componentId of bundleComponentIds) {
                     addQty(
                         componentId,
                         componentNameMap.get(componentId) || componentId,
@@ -2242,6 +2346,7 @@ async function adminGetSoldProducts({ year, month } = {}) {
                 }
                 continue;
             }
+
 
             addQty(
                 lineKey,

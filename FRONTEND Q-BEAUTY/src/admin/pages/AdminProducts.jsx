@@ -84,11 +84,19 @@ function isValidHttpUrlString(s) {
     return isValidProductMediaUrl(s);
 }
 
+
 const SET_PRODUCT_ID = "SET EXPERIENCE";
+const KIT_PRODUCT_ID = "KIT SALON EXPERIENCE";
+
 const SET_COMPONENT_IDS = [
     "CREMA IDRATANTE CHERATOLITICA",
     "BURRO EMOLLIENTE",
     "SPRAY IGIENIZZANTE",
+];
+
+const KIT_COMPONENT_IDS = [
+    ...SET_COMPONENT_IDS,
+    "KERATO5",
 ];
 
 function normalizeProductKey(v) {
@@ -99,18 +107,48 @@ function isSetExperience(productId) {
     return normalizeProductKey(productId) === normalizeProductKey(SET_PRODUCT_ID);
 }
 
-function getCalculatedSetStock(productsList) {
-    const values = SET_COMPONENT_IDS.map((componentId) => {
-        const product = (productsList || []).find(
-            (p) => normalizeProductKey(p?.productId || p?.id) === normalizeProductKey(componentId)
-        );
+function hasDedicatedBundlePricing(productId) {
+    const key = normalizeProductKey(productId);
 
-        const stock = Number(product?.stockQty);
-        return Number.isFinite(stock) ? Math.max(0, Math.floor(stock)) : 0;
-    });
-
-    return values.length ? Math.min(...values) : 0;
+    return (
+        key === normalizeProductKey(SET_PRODUCT_ID) ||
+        key === normalizeProductKey(KIT_PRODUCT_ID)
+    );
 }
+
+function getCalculatedBundleStock(productsList, productId) {
+    const key = normalizeProductKey(productId);
+
+    const componentIds =
+        key === normalizeProductKey(SET_PRODUCT_ID)
+            ? SET_COMPONENT_IDS
+            : key === normalizeProductKey(KIT_PRODUCT_ID)
+                ? KIT_COMPONENT_IDS
+                : null;
+
+    if (!componentIds || !Array.isArray(productsList)) {
+        return null;
+    }
+
+    const byProductId = new Map(
+        productsList.map((p) => [
+            normalizeProductKey(p?.productId || p?.id),
+            p,
+        ])
+    );
+
+    return Math.min(
+        ...componentIds.map((id) => {
+            const product = byProductId.get(normalizeProductKey(id));
+            const stock = Number(product?.stockQty);
+
+            return product?.isActive && Number.isFinite(stock)
+                ? Math.max(0, Math.floor(stock))
+                : 0;
+        })
+    );
+}
+
 
 export default function AdminProducts() {
     const navigate = useNavigate();
@@ -132,6 +170,7 @@ export default function AdminProducts() {
         productId: "",
         name: "",
         priceEur: "",
+        pivaPriceEur: "",
         compareAtPriceEur: "",
 
         saleEnabled: false,
@@ -170,8 +209,23 @@ export default function AdminProducts() {
         return sp.toString();
     }, [page, limit, q]);
 
-    const calculatedSetStock = useMemo(() => getCalculatedSetStock(products), [products]);
+
+    const [allActiveProducts, setAllActiveProducts] = useState(null);
+
+    const calculatedSetStock = useMemo(
+        () => getCalculatedBundleStock(allActiveProducts, SET_PRODUCT_ID) ?? 0,
+        [allActiveProducts]
+    );
+
+    const calculatedKitStock = useMemo(
+        () => getCalculatedBundleStock(allActiveProducts, KIT_PRODUCT_ID) ?? 0,
+        [allActiveProducts]
+    );
+
     const formIsSet = isSetExperience(form.productId);
+
+    const formHasDedicatedPivaPrice = hasDedicatedBundlePricing(form.productId);
+
 
     async function apiFetch(path, options = {}) {
         let res;
@@ -204,21 +258,48 @@ export default function AdminProducts() {
         return data;
     }
 
+
     async function loadProducts() {
         setErrMsg("");
         setLoading(true);
+        setAllActiveProducts(null);
+
         try {
-            const data = await apiFetch(`/api/products/admin?${queryString}`, { method: "GET" });
+            const data = await apiFetch(
+                `/api/products/admin?${queryString}`,
+                { method: "GET" }
+            );
+
             setProducts(data.products || []);
             setPage(data.page || 1);
             setPages(data.pages || 1);
             setTotal(data.total || 0);
+
+            try {
+                const activeData = await apiFetch(
+                    "/api/products",
+                    { method: "GET" }
+                );
+
+                if (!Array.isArray(activeData?.products)) {
+                    throw new Error("Elenco prodotti attivi non valido");
+                }
+
+                setAllActiveProducts(activeData.products);
+            } catch (stockError) {
+                setAllActiveProducts(null);
+                setErrMsg(
+                    "Impossibile verificare le giacenze dei kit: " +
+                    (stockError.message || "Errore caricamento")
+                );
+            }
         } catch (e) {
             setErrMsg(e.message || "Errore caricamento prodotti");
         } finally {
             setLoading(false);
         }
     }
+
 
     useEffect(() => {
         loadProducts();
@@ -231,6 +312,7 @@ export default function AdminProducts() {
             productId: "",
             name: "",
             priceEur: "",
+            pivaPriceEur: "",
             compareAtPriceEur: "",
 
             saleEnabled: false,
@@ -266,6 +348,10 @@ export default function AdminProducts() {
             productId: p.productId || "",
             name: p.name || "",
             priceEur: String(((Number(p.priceCents || 0) / 100) || 0).toFixed(2)).replace(".", ","),
+            pivaPriceEur:
+                p.pivaPriceCents == null
+                    ? ""
+                    : (Number(p.pivaPriceCents) / 100).toFixed(2).replace(".", ","),
             compareAtPriceEur:
                 p.compareAtPriceCents == null
                     ? ""
@@ -318,6 +404,20 @@ export default function AdminProducts() {
 
         const priceCents = eurosToCents(form.priceEur);
         if (priceCents === null) errors.priceEur = "Prezzo non valido";
+
+        const pivaPriceRaw = String(form.pivaPriceEur ?? "").trim();
+
+        const pivaPriceCents = pivaPriceRaw
+            ? eurosToCents(pivaPriceRaw)
+            : null;
+
+        if (
+            formHasDedicatedPivaPrice &&
+            pivaPriceRaw &&
+            pivaPriceCents === null
+        ) {
+            errors.pivaPriceEur = "Prezzo P.IVA non valido";
+        }
 
         const compareRaw = String(form.compareAtPriceEur ?? "").trim();
         let compareAtPriceCents = undefined;
@@ -375,6 +475,7 @@ export default function AdminProducts() {
         return {
             ok: Object.keys(errors).length === 0,
             priceCents,
+            pivaPriceCents,
             compareAtPriceCents,
             compareAtClear,
 
@@ -398,6 +499,7 @@ export default function AdminProducts() {
         const {
             ok,
             priceCents,
+            pivaPriceCents,
             compareAtPriceCents,
             compareAtClear,
 
@@ -449,6 +551,7 @@ export default function AdminProducts() {
                         productId: String(form.productId).trim(),
                         name: String(form.name).trim(),
                         priceCents,
+                        ...(formHasDedicatedPivaPrice ? { pivaPriceCents } : {}),
 
                         ...(compareAtPriceCents !== undefined ? { compareAtPriceCents } : {}),
 
@@ -457,9 +560,11 @@ export default function AdminProducts() {
                         saleBlocksCustomerDiscounts,
                         saleBlocksCoupons,
 
-                        stockQty,
+
+                        stockQty: formHasDedicatedPivaPrice ? 0 : stockQty,
                         sortOrder,
                         isActive: !!form.isActive,
+
 
                         imageUrl: String(form.imageUrl || "").trim() || undefined,
                         galleryImageUrls: galleryUrls.length ? galleryUrls : undefined,
@@ -477,6 +582,7 @@ export default function AdminProducts() {
                     body: JSON.stringify({
                         name: String(form.name).trim(),
                         priceCents,
+                        ...(formHasDedicatedPivaPrice ? { pivaPriceCents } : {}),
                         compareAtPriceCents: compareAtClear ? null : compareAtPriceCents,
 
                         saleEnabled,
@@ -484,7 +590,7 @@ export default function AdminProducts() {
                         saleBlocksCustomerDiscounts,
                         saleBlocksCoupons,
 
-                        stockQty,
+                        ...(!formHasDedicatedPivaPrice ? { stockQty } : {}),
                         sortOrder,
                         isActive: !!form.isActive,
 
@@ -509,6 +615,9 @@ export default function AdminProducts() {
                 if (payloadErrors.productId) mapped.productId = payloadErrors.productId;
                 if (payloadErrors.name) mapped.name = payloadErrors.name;
                 if (payloadErrors.priceCents) mapped.priceEur = payloadErrors.priceCents;
+                if (payloadErrors.pivaPriceCents) {
+                    mapped.pivaPriceEur = payloadErrors.pivaPriceCents;
+                }
                 if (payloadErrors.stockQty) mapped.stockQty = payloadErrors.stockQty;
                 if (payloadErrors.sortOrder) mapped.sortOrder = payloadErrors.sortOrder;
                 if (payloadErrors.imageUrl) mapped.imageUrl = payloadErrors.imageUrl;
@@ -668,25 +777,37 @@ export default function AdminProducts() {
                             {formErrors.name ? <div className="invalid-feedback">{formErrors.name}</div> : null}
                         </div>
 
+
                         <div className="col-md-2">
                             <label className="form-label">Stock</label>
                             <input
                                 type="number"
                                 min={0}
-                                disabled={formIsSet}
+                                disabled={formHasDedicatedPivaPrice}
                                 className={`form-control ${formErrors.stockQty ? "is-invalid" : ""}`}
-                                value={formIsSet ? String(calculatedSetStock) : form.stockQty}
-                                onChange={(e) => setForm((f) => ({ ...f, stockQty: e.target.value }))}
+                                value={
+                                    formHasDedicatedPivaPrice
+                                        ? allActiveProducts === null
+                                            ? ""
+                                            : String(formIsSet ? calculatedSetStock : calculatedKitStock)
+                                        : form.stockQty
+                                }
+                                onChange={(e) =>
+                                    setForm((f) => ({ ...f, stockQty: e.target.value }))
+                                }
                             />
                             {formErrors.stockQty ? (
                                 <div className="invalid-feedback">{formErrors.stockQty}</div>
                             ) : null}
-                            {formIsSet ? (
+                            {formHasDedicatedPivaPrice ? (
                                 <div className="form-text">
-                                    Calcolato automaticamente dai componenti del set.
+                                    {allActiveProducts === null
+                                        ? "Giacenze non disponibili o in caricamento."
+                                        : "Calcolato automaticamente dalle giacenze dei prodotti singoli."}
                                 </div>
                             ) : null}
                         </div>
+
 
                         <div className="col-md-2">
                             <label className="form-label">Ordine (sortOrder)</label>
@@ -702,7 +823,9 @@ export default function AdminProducts() {
                         </div>
 
                         <div className="col-md-2">
-                            <label className="form-label">Prezzo (EUR)</label>
+                            <label className="form-label">
+                                {formHasDedicatedPivaPrice ? "Prezzo privati (EUR)" : "Prezzo (EUR)"}
+                            </label>
                             <input
                                 className={`form-control ${formErrors.priceEur ? "is-invalid" : ""}`}
                                 placeholder="es. 12,90"
@@ -711,6 +834,33 @@ export default function AdminProducts() {
                             />
                             {formErrors.priceEur ? <div className="invalid-feedback">{formErrors.priceEur}</div> : null}
                         </div>
+
+
+                        {formHasDedicatedPivaPrice ? (
+                            <div className="col-md-2">
+                                <label className="form-label">Prezzo P.IVA (EUR)</label>
+
+                                <input
+                                    className={`form-control ${formErrors.pivaPriceEur ? "is-invalid" : ""}`}
+                                    placeholder="es. 54,00"
+                                    value={form.pivaPriceEur}
+                                    onChange={(e) =>
+                                        setForm((f) => ({ ...f, pivaPriceEur: e.target.value }))
+                                    }
+                                />
+
+                                {formErrors.pivaPriceEur ? (
+                                    <div className="invalid-feedback">
+                                        {formErrors.pivaPriceEur}
+                                    </div>
+                                ) : (
+                                    <div className="form-text">
+                                        Prezzo dedicato alle P.IVA, senza ulteriore sconto del 15%.
+                                    </div>
+                                )}
+                            </div>
+                        ) : null}
+
 
                         <div className="col-md-2">
                             <label className="form-label">Prezzo originale (EUR)</label>
@@ -801,7 +951,7 @@ export default function AdminProducts() {
                                     </div>
 
                                     <div className="form-text">
-                                        Blocca primo acquisto -10%, P.IVA -15% e quantità -25% su questo prodotto.
+                                        Blocca gli sconti primo acquisto -10% e P.IVA -15%. Gli sconti quantità -25% e Partner -30% rimangono attivi.
                                     </div>
                                 </div>
 
@@ -1041,7 +1191,16 @@ export default function AdminProducts() {
                                 </td>
 
                                 <td className="text-nowrap" style={{ padding: "14px 18px" }}>
-                                    <code>{isSetExperience(p.productId || p.id) ? calculatedSetStock : (p.stockQty ?? 0)}</code>
+                                    <code>
+                                        {hasDedicatedBundlePricing(p.productId || p.id)
+                                            ? allActiveProducts === null
+                                                ? "—"
+                                                : getCalculatedBundleStock(
+                                                    allActiveProducts,
+                                                    p.productId || p.id
+                                                )
+                                            : (p.stockQty ?? 0)}
+                                    </code>
                                 </td>
 
                                 <td className="text-nowrap" style={{ padding: "14px 18px" }}>

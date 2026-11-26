@@ -19,13 +19,24 @@ export default function HomeShop() {
     const { user } = useAuth();
     const isPiva = user?.customerType === "piva";
 
+
     const SET_PRODUCT_ID = "SET EXPERIENCE";
+    const KIT_PRODUCT_ID = "KIT SALON EXPERIENCE";
+
     const SET_ID_NORM = SET_PRODUCT_ID.trim().toLowerCase();
+    const KIT_ID_NORM = KIT_PRODUCT_ID.trim().toLowerCase();
+
     const SET_COMPONENT_IDS = [
         "CREMA IDRATANTE CHERATOLITICA",
         "BURRO EMOLLIENTE",
         "SPRAY IGIENIZZANTE",
     ];
+
+    const KIT_COMPONENT_IDS = [
+        ...SET_COMPONENT_IDS,
+        "KERATO5",
+    ];
+
 
     const [products, setProducts] = useState([]);
     const [qtyById, setQtyById] = useState({});
@@ -98,10 +109,27 @@ export default function HomeShop() {
         };
     }, []);
 
+
     function isSetProduct(p) {
         const pid = String(p?.productId || p?.id || "").trim().toLowerCase();
         return pid === SET_ID_NORM;
     }
+
+    function isKitProduct(p) {
+        const pid = String(p?.productId || p?.id || "").trim().toLowerCase();
+        return pid === KIT_ID_NORM;
+    }
+
+    function isBundleProduct(p) {
+        return isSetProduct(p) || isKitProduct(p);
+    }
+
+    function getBundleComponentIds(p) {
+        if (isSetProduct(p)) return SET_COMPONENT_IDS;
+        if (isKitProduct(p)) return KIT_COMPONENT_IDS;
+        return null;
+    }
+
 
     function getCartQtyForProduct(product) {
         const keys = [
@@ -133,75 +161,123 @@ export default function HomeShop() {
         );
     }
 
-    function getSetQtyInCart() {
-        const setProduct = findProductByProductId(SET_PRODUCT_ID);
-        if (!setProduct) return 0;
-        return getCartQtyForProduct(setProduct);
+
+    function getCartQtyForBundle(bundleProductId) {
+        const bundle = findProductByProductId(bundleProductId);
+        return bundle ? getCartQtyForProduct(bundle) : 0;
     }
 
-    function isSetComponentProduct(product) {
-        const pid = normalizeProductKey(product?.productId || product?.id);
-        return SET_COMPONENT_IDS.some(
-            (componentId) => normalizeProductKey(componentId) === pid
-        );
-    }
+    function getBundleBaseAvailableQty(product) {
+        const componentIds = getBundleComponentIds(product);
+        if (!componentIds) return 0;
 
-    function getSetBaseAvailableQty() {
-        const values = SET_COMPONENT_IDS.map((componentId) => {
+        const values = componentIds.map((componentId) => {
             const component = findProductByProductId(componentId);
-            if (!component) return 0;
+
+            if (!component || component.isActive === false) {
+                return 0;
+            }
+
             return getProductStockQty(component);
         });
 
-        return values.length ? Math.min(...values) : 0;
+        return Math.min(...values);
     }
 
-    function getSetAvailableQty() {
-        const setQtyInCart = getSetQtyInCart();
+    function getRemainingComponentQty(componentId) {
+        const component = findProductByProductId(componentId);
 
-        const values = SET_COMPONENT_IDS.map((componentId) => {
-            const component = findProductByProductId(componentId);
-            if (!component) return 0;
+        if (!component || component.isActive === false) {
+            return 0;
+        }
 
-            const stockQty = getProductStockQty(component);
-            const singleQtyInCart = getCartQtyForProduct(component);
+        const key = normalizeProductKey(componentId);
+        const stockQty = getProductStockQty(component);
+        const singleQty = getCartQtyForProduct(component);
 
-            return Math.max(0, stockQty - singleQtyInCart - setQtyInCart);
-        });
+        const setQty = SET_COMPONENT_IDS.some(
+            (id) => normalizeProductKey(id) === key
+        )
+            ? getCartQtyForBundle(SET_PRODUCT_ID)
+            : 0;
 
-        return values.length ? Math.min(...values) : 0;
+        const kitQty = KIT_COMPONENT_IDS.some(
+            (id) => normalizeProductKey(id) === key
+        )
+            ? getCartQtyForBundle(KIT_PRODUCT_ID)
+            : 0;
+
+        return Math.max(
+            0,
+            stockQty - singleQty - setQty - kitQty
+        );
     }
+
 
     function getAvailableQty(product) {
-        if (isSetProduct(product)) {
-            return getSetAvailableQty();
+        const componentIds = getBundleComponentIds(product);
+
+        if (componentIds) {
+            if (isPiva) {
+                const raw = product?.pivaPriceCents;
+                const pivaPrice =
+                    raw == null || raw === ""
+                        ? NaN
+                        : Number(raw);
+
+                if (
+                    !Number.isInteger(pivaPrice) ||
+                    pivaPrice < 0
+                ) {
+                    return 0;
+                }
+            }
+
+            return Math.min(
+                ...componentIds.map((componentId) =>
+                    getRemainingComponentQty(componentId)
+                )
+            );
         }
 
-        const stockQty = getProductStockQty(product);
-        const inCartQty = getCartQtyForProduct(product);
-        const setQtyInCart = getSetQtyInCart();
-
-        if (isSetComponentProduct(product)) {
-            return Math.max(0, stockQty - inCartQty - setQtyInCart);
-        }
-
-        return Math.max(0, stockQty - inCartQty);
+        return getRemainingComponentQty(
+            product?.productId || product?.id
+        );
     }
 
     function getCardPriceInfo(product) {
-        const isSet = isSetProduct(product);
+        const isBundle = isBundleProduct(product);
 
-        const basePriceCents = isSet
-            ? (isPiva ? 5400 : 6000)
-            : Number(product?.priceCents || 0);
+        const pivaPriceRaw = product?.pivaPriceCents;
 
-        const salePriceCents = Number(product?.salePriceCents);
+        const pivaPriceCents =
+            pivaPriceRaw == null || pivaPriceRaw === ""
+                ? null
+                : Number(pivaPriceRaw);
+
+        const hasValidPivaPrice =
+            pivaPriceCents !== null &&
+            Number.isFinite(pivaPriceCents) &&
+            pivaPriceCents >= 0;
+
+        const basePriceCents =
+            isBundle && isPiva && hasValidPivaPrice
+                ? Math.trunc(pivaPriceCents)
+                : Number(product?.priceCents || 0);
+
+        const salePriceCents = product?.salePriceCents == null
+            ? NaN
+            : Number(product.salePriceCents);
 
         const saleApplied =
             Boolean(product?.saleEnabled) &&
-            Number.isFinite(salePriceCents) &&
+            Number.isInteger(salePriceCents) &&
             salePriceCents >= 0 &&
-            salePriceCents < basePriceCents;
+            (
+                isBundle
+                    ? salePriceCents <= basePriceCents
+                    : salePriceCents < basePriceCents
+            );
 
         const displayPriceCents = saleApplied
             ? Math.trunc(salePriceCents)
@@ -334,14 +410,32 @@ export default function HomeShop() {
                                 const inCartQty = getCartQtyForProduct(p);
                                 const selectedQty = qtyById[p.id] ?? 1;
 
-                                const isSet = isSetProduct(p);
+
+                                const isSet = isBundleProduct(p);
                                 const stockQty = getProductStockQty(p);
-                                const setBaseAvailableQty = isSet ? getSetBaseAvailableQty() : null;
+                                const setBaseAvailableQty = isSet
+                                    ? getBundleBaseAvailableQty(p)
+                                    : null;
+
                                 const available = getAvailableQty(p);
                                 const isOut = available <= 0;
-                                const maxReachedInCart = isSet
-                                    ? (setBaseAvailableQty > 0 && available <= 0)
-                                    : (stockQty > 0 && available <= 0);
+
+                                const pivaPriceRaw = p?.pivaPriceCents;
+                                const pivaPrice = pivaPriceRaw == null || pivaPriceRaw === ""
+                                    ? NaN
+                                    : Number(pivaPriceRaw);
+
+                                const missingPivaPrice =
+                                    isSet &&
+                                    isPiva &&
+                                    (!Number.isInteger(pivaPrice) || pivaPrice < 0);
+
+                                const maxReachedInCart = !missingPivaPrice && (
+                                    isSet
+                                        ? (setBaseAvailableQty > 0 && available <= 0)
+                                        : (stockQty > 0 && available <= 0)
+                                );
+
 
                                 const justAdded = !!addedFlashById[String(p.id)];
                                 const {
@@ -397,7 +491,13 @@ export default function HomeShop() {
                                                     </div>
                                                 ) : null}
 
-                                                {oldPriceCents ? (
+
+                                                {missingPivaPrice ? (
+                                                    <p className="card-text mb-2 text-muted">
+                                                        Prezzo P.IVA non disponibile
+                                                    </p>
+                                                ) : oldPriceCents ? (
+
                                                     <div className="shop-price-row mb-2">
                                                         <span className="shop-price-old">{formatEURFromCents(oldPriceCents)}</span>
                                                         <span className="shop-price-now">{formatEURFromCents(displayPriceCents)}</span>
@@ -452,21 +552,24 @@ export default function HomeShop() {
                                                     disabled={isOut}
                                                     onClick={() => handleAdd(p)}
                                                 >
-                                                    {isSet
-                                                        ? setBaseAvailableQty <= 0
-                                                            ? "Esaurito"
-                                                            : maxReachedInCart
-                                                                ? "Quantità massima raggiunta"
-                                                                : justAdded
-                                                                    ? "Aggiunto ✓"
-                                                                    : "Aggiungi al carrello"
-                                                        : stockQty <= 0
-                                                            ? "Esaurito"
-                                                            : maxReachedInCart
-                                                                ? "Quantità massima raggiunta"
-                                                                : justAdded
-                                                                    ? "Aggiunto ✓"
-                                                                    : "Aggiungi al carrello"}
+
+                                                    {missingPivaPrice
+                                                        ? "Prezzo P.IVA non disponibile"
+                                                        : isSet
+                                                            ? setBaseAvailableQty <= 0
+                                                                ? "Esaurito"
+                                                                : maxReachedInCart
+                                                                    ? "Quantità massima raggiunta"
+                                                                    : justAdded
+                                                                        ? "Aggiunto ✓"
+                                                                        : "Aggiungi al carrello"
+                                                            : stockQty <= 0
+                                                                ? "Esaurito"
+                                                                : maxReachedInCart
+                                                                    ? "Quantità massima raggiunta"
+                                                                    : justAdded
+                                                                        ? "Aggiunto ✓"
+                                                                        : "Aggiungi al carrello"}
                                                 </button>
                                             </div>
                                         </div>

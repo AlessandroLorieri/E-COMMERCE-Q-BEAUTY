@@ -2,54 +2,83 @@
 const mongoose = require("mongoose");
 const Product = require("./products.schema");
 
+
 const SET_PRODUCT_ID = "SET EXPERIENCE";
+const KIT_PRODUCT_ID = "KIT SALON EXPERIENCE";
+
 const SET_COMPONENT_IDS = [
     "CREMA IDRATANTE CHERATOLITICA",
     "BURRO EMOLLIENTE",
     "SPRAY IGIENIZZANTE",
 ];
 
+const KIT_COMPONENT_IDS = [
+    ...SET_COMPONENT_IDS,
+    "KERATO5",
+];
+
+
 function normalizeProductKey(v) {
     return String(v || "").trim().toUpperCase();
 }
 
-function isSetProduct(product) {
-    return normalizeProductKey(product?.productId) === normalizeProductKey(SET_PRODUCT_ID);
+
+const BUNDLE_COMPONENTS_BY_KEY = new Map([
+    [normalizeProductKey(SET_PRODUCT_ID), SET_COMPONENT_IDS],
+    [normalizeProductKey(KIT_PRODUCT_ID), KIT_COMPONENT_IDS],
+]);
+
+function getBundleComponentIds(productId) {
+    return BUNDLE_COMPONENTS_BY_KEY.get(
+        normalizeProductKey(productId)
+    ) || null;
 }
 
-function areSetComponentsAvailable(products) {
+function applyBundleAvailability(products, componentProducts = products) {
     const list = Array.isArray(products) ? products : [];
 
     const byProductId = new Map(
-        list.map((p) => [normalizeProductKey(p?.productId), p])
+        (Array.isArray(componentProducts) ? componentProducts : []).map(
+            (p) => [normalizeProductKey(p?.productId), p]
+        )
     );
 
-    return SET_COMPONENT_IDS.every((id) => {
-        const p = byProductId.get(normalizeProductKey(id));
-        return Boolean(p?.isActive) && Number(p?.stockQty || 0) > 0;
-    });
-}
-
-function applySetAvailability(products, setComponentsAvailable) {
-    const list = Array.isArray(products) ? products : [];
-
     return list.map((p) => {
-        if (!isSetProduct(p)) return p;
+        const componentIds = getBundleComponentIds(p?.productId);
 
-        if (setComponentsAvailable) return p;
+        if (!componentIds) return p;
+
+        const stockQty = Math.min(
+            ...componentIds.map((id) => {
+                const component = byProductId.get(
+                    normalizeProductKey(id)
+                );
+
+                const stock = Number(component?.stockQty);
+
+                return component?.isActive && Number.isFinite(stock)
+                    ? Math.max(0, Math.floor(stock))
+                    : 0;
+            })
+        );
 
         return {
             ...p,
-            stockQty: 0,
+            stockQty,
         };
     });
 }
 
+
+
 async function listActiveProducts() {
-    const products = await Product.find({ isActive: true }).sort({ sortOrder: 1, name: 1 }).lean();
-    const setComponentsAvailable = areSetComponentsAvailable(products);
-    return applySetAvailability(products, setComponentsAvailable);
+    const products = await Product.find({ isActive: true })
+        .sort({ sortOrder: 1, name: 1 })
+        .lean();
+
+    return applyBundleAvailability(products);
 }
+
 
 async function getProductsByIds(productIds) {
     const ids = [...new Set(productIds)].map(String).filter(Boolean);
@@ -69,20 +98,26 @@ async function getProductsByIds(productIds) {
         ],
     }).lean();
 
-    const hasSet = products.some((p) => isSetProduct(p));
 
-    if (!hasSet) {
+    const requiredComponentIds = [
+        ...new Set(
+            products.flatMap(
+                (p) => getBundleComponentIds(p?.productId) || []
+            )
+        ),
+    ];
+
+    if (!requiredComponentIds.length) {
         return products;
     }
 
-    const setComponents = await Product.find({
+    const componentProducts = await Product.find({
         isActive: true,
-        productId: { $in: SET_COMPONENT_IDS },
+        productId: { $in: requiredComponentIds },
     }).lean();
 
-    const setComponentsAvailable = areSetComponentsAvailable(setComponents);
+    return applyBundleAvailability(products, componentProducts);
 
-    return applySetAvailability(products, setComponentsAvailable);
 }
 
 function escapeRegExp(str) {
@@ -267,18 +302,20 @@ async function getActiveProductById(idOrProductId) {
         throw err;
     }
 
-    if (!isSetProduct(product)) {
+
+    const componentIds = getBundleComponentIds(product.productId);
+
+    if (!componentIds) {
         return product;
     }
 
-    const setComponents = await Product.find({
+    const componentProducts = await Product.find({
         isActive: true,
-        productId: { $in: SET_COMPONENT_IDS },
+        productId: { $in: componentIds },
     }).lean();
 
-    const setComponentsAvailable = areSetComponentsAvailable(setComponents);
+    return applyBundleAvailability([product], componentProducts)[0];
 
-    return applySetAvailability([product], setComponentsAvailable)[0];
 }
 
 async function adminGetProductById(idOrProductId) {
@@ -336,8 +373,11 @@ async function createProduct(payload) {
     const productId = payload?.productId == null ? "" : String(payload.productId).trim();
     const name = payload?.name == null ? "" : String(payload.name).trim();
 
+
     const priceCents = Number(payload?.priceCents);
+    const pivaPriceNorm = normalizeOptionalCents(payload?.pivaPriceCents);
     const compareAtNorm = normalizeOptionalCents(payload?.compareAtPriceCents);
+
 
     const saleEnabled = payload?.saleEnabled === undefined ? false : Boolean(payload.saleEnabled);
     const salePriceNorm = normalizeOptionalCents(payload?.salePriceCents);
@@ -373,6 +413,11 @@ async function createProduct(payload) {
     if (!name) errors.name = "name richiesto";
 
     if (!Number.isFinite(priceCents) || priceCents < 0) errors.priceCents = "priceCents non valido";
+
+    if (payload?.pivaPriceCents !== undefined && Number.isNaN(pivaPriceNorm)) {
+        errors.pivaPriceCents = "pivaPriceCents non valido";
+    }
+
     if (payload?.compareAtPriceCents !== undefined) {
         if (Number.isNaN(compareAtNorm)) errors.compareAtPriceCents = "compareAtPriceCents non valido";
         else if (compareAtNorm !== null && Number.isFinite(priceCents) && compareAtNorm < priceCents) {
@@ -432,11 +477,14 @@ async function createProduct(payload) {
     }
 
     try {
+
         const product = await Product.create({
             productId,
             name,
             priceCents: Math.trunc(priceCents),
+            ...(pivaPriceNorm !== undefined ? { pivaPriceCents: pivaPriceNorm } : {}),
             ...(compareAtNorm !== undefined ? { compareAtPriceCents: compareAtNorm } : {}),
+
 
             saleEnabled,
             ...(salePriceNorm !== undefined ? { salePriceCents: salePriceNorm } : {}),
@@ -502,6 +550,18 @@ async function updateProduct(idOrProductId, payload) {
             else updates.priceCents = Math.trunc(v);
         }
     }
+
+
+    if (payload?.pivaPriceCents !== undefined) {
+        const v = normalizeOptionalCents(payload.pivaPriceCents);
+
+        if (Number.isNaN(v)) {
+            errors.pivaPriceCents = "pivaPriceCents non valido";
+        } else {
+            updates.pivaPriceCents = v;
+        }
+    }
+
 
     if (payload?.compareAtPriceCents !== undefined) {
         const v = normalizeOptionalCents(payload.compareAtPriceCents);

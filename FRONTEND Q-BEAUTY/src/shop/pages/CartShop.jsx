@@ -30,11 +30,18 @@ function normalizeProductKey(v) {
 }
 
 const SET_PRODUCT_KEY = normalizeProductKey(SET_PRODUCT_ID);
+const KIT_PRODUCT_KEY = normalizeProductKey("KIT SALON EXPERIENCE");
+
+const KIT_COMPONENT_IDS = [
+    ...SET_COMPONENT_IDS,
+    "KERATO5",
+];
 
 export default function CartShop() {
     const navigate = useNavigate();
     const {
         cart,
+        products,
         totals,
         inc,
         dec,
@@ -54,7 +61,6 @@ export default function CartShop() {
     } = useShop();
 
     const { user: authUser } = useAuth();
-    const isPiva = authUser?.customerType === "piva";
 
     const couponDiscountCents =
         Number(quote?.couponDiscountCents) ||
@@ -302,13 +308,25 @@ export default function CartShop() {
         return null;
     }
 
+
     function handleCheckout() {
         if (!authUser) {
             navigate("/shop/login?next=/shop/cart");
             return;
         }
+
+        if (
+            quoteLoading ||
+            quoteError ||
+            productsLoading ||
+            productsError
+        ) {
+            return;
+        }
+
         navigate("/shop/checkout");
     }
+
 
     function getProductStockQty(product) {
         const raw = Number(product?.stockQty);
@@ -320,47 +338,72 @@ export default function CartShop() {
         return normalizeProductKey(product?.productId || product?.id || product?.name);
     }
 
-    function isSetProduct(product) {
-        return getProductKey(product) === SET_PRODUCT_KEY;
-    }
 
-    function isSetComponentProduct(product) {
-        const key = getProductKey(product);
-        return SET_COMPONENT_IDS.some((componentId) => normalizeProductKey(componentId) === key);
-    }
-
-    function getSetQtyInCart() {
+    function getCartQtyForKey(productKey) {
         return cart.reduce((sum, item) => {
-            return sum + (isSetProduct(item) ? Number(item?.qty || 0) : 0);
+            return sum + (
+                getProductKey(item) === productKey
+                    ? Math.max(0, Number(item?.qty) || 0)
+                    : 0
+            );
         }, 0);
     }
 
-    function getAdditionalAvailableQty(product) {
-        const stockQty = getProductStockQty(product);
-        if (stockQty === null) return Infinity;
+    function getRemainingComponentQty(componentId) {
+        const key = normalizeProductKey(componentId);
 
-        const currentQty = Number(product?.qty) || 0;
-        const setQtyInCart = getSetQtyInCart();
+        const component = products.find(
+            (p) => getProductKey(p) === key
+        );
 
-        if (isSetProduct(product)) {
-            const componentStocks = cart
-                .filter((item) => isSetComponentProduct(item))
-                .map((item) => {
-                    const itemStock = getProductStockQty(item);
-                    const itemQty = Number(item?.qty) || 0;
-                    if (itemStock === null) return 0;
-                    return Math.max(0, itemStock - itemQty - setQtyInCart);
-                });
-
-            return componentStocks.length ? Math.min(...componentStocks) : 0;
+        if (
+            !component ||
+            component.__active === false ||
+            component.isActive === false
+        ) {
+            return 0;
         }
 
-        if (isSetComponentProduct(product)) {
-            return Math.max(0, stockQty - currentQty - setQtyInCart);
-        }
+        const stockQty = getProductStockQty(component);
 
-        return Math.max(0, stockQty - currentQty);
+        if (stockQty === null) return 0;
+
+        const singleQty = getCartQtyForKey(key);
+
+        const setQty = SET_COMPONENT_IDS.some(
+            (id) => normalizeProductKey(id) === key
+        )
+            ? getCartQtyForKey(SET_PRODUCT_KEY)
+            : 0;
+
+        const kitQty = KIT_COMPONENT_IDS.some(
+            (id) => normalizeProductKey(id) === key
+        )
+            ? getCartQtyForKey(KIT_PRODUCT_KEY)
+            : 0;
+
+        return Math.max(
+            0,
+            stockQty - singleQty - setQty - kitQty
+        );
     }
+
+    function getAdditionalAvailableQty(product) {
+        const key = getProductKey(product);
+
+        const componentIds = key === SET_PRODUCT_KEY
+            ? SET_COMPONENT_IDS
+            : key === KIT_PRODUCT_KEY
+                ? KIT_COMPONENT_IDS
+                : null;
+
+        return componentIds
+            ? Math.min(
+                ...componentIds.map(getRemainingComponentQty)
+            )
+            : getRemainingComponentQty(key);
+    }
+
 
     function handleInc(product) {
         const additionalAvailable = getAdditionalAvailableQty(product);
@@ -421,18 +464,19 @@ export default function CartShop() {
 
                                 const qi = getQuoteItemForCartRow(p);
 
-                                const isSet = isSetProduct(p);
-
                                 const qty = Number(p?.qty) || 1;
 
-                                const forcedUnitCents = isSet ? (isPiva ? 5400 : 6000) : null;
-                                const forcedLineCents = forcedUnitCents != null ? forcedUnitCents * qty : null;
-
-                                const lineCents = forcedLineCents != null
-                                    ? forcedLineCents
-                                    : (Number.isFinite(Number(qi?.lineTotalCents))
+                                const lineCents =
+                                    !quoteLoading &&
+                                        !quoteError &&
+                                        qi?.lineTotalCents != null &&
+                                        Number.isFinite(Number(qi.lineTotalCents))
                                         ? Number(qi.lineTotalCents)
-                                        : (p.price !== "" && p.price != null ? toCents(p.price) * qty : null));
+                                        : (
+                                            p.price !== "" && p.price != null
+                                                ? toCents(p.price) * qty
+                                                : null
+                                        );
 
                                 return (
                                     <div key={p.id} className="list-group-item d-flex gap-3 align-items-center">
@@ -641,11 +685,19 @@ export default function CartShop() {
                                                 </label>
                                             </div>
 
+
                                             <div className="shop-coupon__msg shop-coupon__msg--info">
                                                 {couponDisabledReason}
                                             </div>
 
+                                            {genericQuoteMsg && !quoteLoading ? (
+                                                <div className="shop-coupon__msg shop-coupon__msg--error">
+                                                    {genericQuoteMsg}
+                                                </div>
+                                            ) : null}
+
                                             {bulkDiscountActive ? (
+
                                                 <div className="shop-coupon__hint">
                                                     Pezzi conteggiati per la soglia quantità: <b>{bulkPiecesCount}</b>
                                                 </div>
@@ -797,9 +849,23 @@ export default function CartShop() {
                                         Accedi per continuare
                                     </Link>
                                 ) : (
-                                    <button className="btn shop-btn-primary" type="button" onClick={handleCheckout}>
-                                        Checkout
+
+                                    <button
+                                        className="btn shop-btn-primary"
+                                        type="button"
+                                        onClick={handleCheckout}
+                                        disabled={
+                                            quoteLoading ||
+                                            Boolean(quoteError) ||
+                                            productsLoading ||
+                                            Boolean(productsError)
+                                        }
+                                    >
+                                        {quoteLoading || productsLoading
+                                            ? "Verifica carrello..."
+                                            : "Checkout"}
                                     </button>
+
                                 )}
                             </div>
 

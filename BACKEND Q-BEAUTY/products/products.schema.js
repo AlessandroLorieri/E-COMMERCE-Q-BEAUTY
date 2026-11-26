@@ -8,9 +8,13 @@ const ProductSchema = new mongoose.Schema(
 
         name: { type: String, required: true, trim: true },
 
+
         priceCents: { type: Number, required: true, min: 0 },
 
+        pivaPriceCents: { type: Number, default: null, min: 0 },
+
         compareAtPriceCents: { type: Number, default: null, min: 0 },
+
 
         saleEnabled: { type: Boolean, default: false },
 

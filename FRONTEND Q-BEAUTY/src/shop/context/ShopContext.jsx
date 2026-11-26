@@ -6,11 +6,19 @@ const ShopContext = createContext(null);
 
 const CART_KEY = "qbeauty_shop_cart_v3";
 
+
 const SET_PRODUCT_ID = "SET EXPERIENCE";
+const KIT_PRODUCT_ID = "KIT SALON EXPERIENCE";
+
 const SET_COMPONENT_IDS = [
     "CREMA IDRATANTE CHERATOLITICA",
     "BURRO EMOLLIENTE",
     "SPRAY IGIENIZZANTE",
+];
+
+const KIT_COMPONENT_IDS = [
+    ...SET_COMPONENT_IDS,
+    "KERATO5",
 ];
 
 function normalizeProductKey(v) {
@@ -18,6 +26,8 @@ function normalizeProductKey(v) {
 }
 
 const SET_PRODUCT_KEY = normalizeProductKey(SET_PRODUCT_ID);
+const KIT_PRODUCT_KEY = normalizeProductKey(KIT_PRODUCT_ID);
+
 
 function getCouponStorageKey(cartKey) {
     return `${cartKey}:coupon`;
@@ -117,8 +127,7 @@ function isProductActive(p) {
 
     return true;
 }
-
-function normalizeProductFromApi(p) {
+function normalizeProductFromApi(p, isPiva = false) {
     const mongoId = p?._id ? String(p._id) : "";
     const legacyId = p?.id != null ? String(p.id) : "";
     const id = mongoId || legacyId;
@@ -128,17 +137,47 @@ function normalizeProductFromApi(p) {
         Number(p?.priceCents ?? p?.unitPriceCents ?? p?.amountCents ?? p?.price_in_cents) ||
         (p?.price != null && p?.price !== "" ? toCents(p.price) : 0);
 
-    const salePriceCents = Number(p?.salePriceCents);
+
+    const productKey = normalizeProductKey(p?.productId || p?.id);
+
+    const isBundle =
+        productKey === SET_PRODUCT_KEY ||
+        productKey === KIT_PRODUCT_KEY;
+
+    const salePriceCents = p?.salePriceCents == null
+        ? NaN
+        : Number(p.salePriceCents);
+
+
+    const pivaPriceRaw = p?.pivaPriceCents;
+
+    const pivaPriceCents =
+        pivaPriceRaw == null || pivaPriceRaw === ""
+            ? NaN
+            : Number(pivaPriceRaw);
+
+    const basePriceCents =
+        isBundle &&
+            isPiva &&
+            Number.isInteger(pivaPriceCents) &&
+            pivaPriceCents >= 0
+            ? pivaPriceCents
+            : originalPriceCents;
 
     const saleApplied =
         Boolean(p?.saleEnabled) &&
-        Number.isFinite(salePriceCents) &&
+        Number.isInteger(salePriceCents) &&
         salePriceCents >= 0 &&
-        salePriceCents < originalPriceCents;
+        (
+            isBundle
+                ? salePriceCents <= basePriceCents
+                : salePriceCents < basePriceCents
+        );
 
     const priceCents = saleApplied
         ? Math.trunc(salePriceCents)
-        : Math.trunc(originalPriceCents);
+        : Math.trunc(basePriceCents);
+
 
     const price = priceCents / 100;
 
@@ -371,7 +410,11 @@ export function ShopProvider({ children }) {
                         if (!res.ok) throw new Error(data?.message || `Errore prodotti (${res.status})`);
 
                         const list = extractProductsList(data);
-                        const normalized = (list || []).map(normalizeProductFromApi).filter(Boolean);
+
+                        const normalized = (list || [])
+                            .map((p) => normalizeProductFromApi(p, user?.customerType === "piva"))
+                            .filter(Boolean);
+
 
                         if (!alive) return;
                         setProducts(normalized);
@@ -394,7 +437,7 @@ export function ShopProvider({ children }) {
         return () => {
             alive = false;
         };
-    }, [apiBase]);
+    }, [apiBase, user?.customerType]);
 
     const productsById = useMemo(() => {
         const m = new Map();
@@ -435,12 +478,23 @@ export function ShopProvider({ children }) {
             const productKey = normalizeProductKey(product?.productId || product?.id);
             if (!productKey) continue;
 
-            if (productKey === SET_PRODUCT_KEY) {
-                for (const componentId of SET_COMPONENT_IDS) {
+
+            if (
+                productKey === SET_PRODUCT_KEY ||
+                productKey === KIT_PRODUCT_KEY
+            ) {
+                const componentIds =
+                    productKey === SET_PRODUCT_KEY
+                        ? SET_COMPONENT_IDS
+                        : KIT_COMPONENT_IDS;
+
+                for (const componentId of componentIds) {
                     add(componentId, qty);
                 }
+
                 continue;
             }
+
 
             add(product?.productId || product?.id, qty);
         }
@@ -469,19 +523,49 @@ export function ShopProvider({ children }) {
         return normalizeId(p?._id || p?.id || id);
     }
 
+
     function getClampedCartQty(productId, requestedQty, baseLines = cartRaw) {
         const id = normalizeId(productId);
         const desiredQty = Math.max(0, Math.trunc(Number(requestedQty) || 0));
 
+        const targetProduct = productsById.get(id);
+        const targetKey = normalizeProductKey(
+            targetProduct?.productId || targetProduct?.id
+        );
+
+        const isBundleTarget =
+            targetKey === SET_PRODUCT_KEY ||
+            targetKey === KIT_PRODUCT_KEY;
+
+        if (isBundleTarget && user?.customerType === "piva") {
+            const raw = targetProduct?.pivaPriceCents;
+            const pivaPrice = raw == null || raw === ""
+                ? NaN
+                : Number(raw);
+
+            if (!Number.isInteger(pivaPrice) || pivaPrice < 0) {
+                return 0;
+            }
+        }
+
         for (let qty = desiredQty; qty >= 0; qty--) {
+
             const candidateLines = replaceLineQty(baseLines, id, qty);
             const movements = buildCartStockMovements(candidateLines);
 
+
             const overflow = movements.find(({ productId: movementId, qty: movementQty }) => {
                 const product = findProductByProductId(movementId);
+
+                if (!product || product.__active !== true) {
+                    return true;
+                }
+
                 const stockQty = getProductStockQty(product);
-                return stockQty !== null && movementQty > stockQty;
+
+                return stockQty === null || movementQty > stockQty;
             });
+
 
             if (!overflow) return qty;
         }
@@ -783,10 +867,48 @@ export function ShopProvider({ children }) {
 
                 const data = await res.json().catch(() => ({}));
 
+                if (controller.signal.aborted) return;
+
+
                 if (!res.ok) {
-                    const msg = data?.errors?.couponCode || data?.errors?.partnerCouponCode || data?.message || "Quote failed";
+                    const msg =
+                        data?.errors?.couponCode ||
+                        data?.errors?.partnerCouponCode ||
+                        data?.message ||
+                        "Quote failed";
+
                     setQuoteError(msg);
-                    setQuoteErrors(data && typeof data.errors === "object" ? data.errors : {});
+                    setQuoteErrors(
+                        data && typeof data.errors === "object" ? data.errors : {}
+                    );
+
+                    setQuote({
+                        items: [],
+                        subtotalCents: totals.amountCents,
+                        discountCents: 0,
+                        discountLabel: null,
+                        shippingCents: null,
+                        freeShippingThresholdCents: 0,
+                        totalCents: totals.amountCents,
+                        discountType: "none",
+                        couponCodeApplied: null,
+                        partnerDiscountActive: false,
+                        partnerCouponCodeApplied: null,
+                        partnerName: null,
+                        partnerAssociationActive: false,
+                        partnerActivationEligible: false,
+                        couponDiscountCents: 0,
+                        globalDiscountCents: 0,
+                        bulkDiscountActive: false,
+                        bulkPiecesCount: 0,
+                        couponEnabled: true,
+                        couponDisabledReason: "",
+                        discountBreakdown: {
+                            couponDiscountCents: 0,
+                            globalDiscountCents: 0,
+                        },
+                    });
+
                     return;
                 }
 
@@ -801,7 +923,14 @@ export function ShopProvider({ children }) {
                     subtotalCents: Number(data.subtotalCents) || 0,
                     discountCents: Number(data.discountCents) || 0,
                     discountLabel: data.discountLabel ?? null,
-                    shippingCents: Number.isFinite(Number(data.shippingCents)) ? Number(data.shippingCents) : null,
+
+                    shippingCents:
+                        data.shippingCents == null
+                            ? null
+                            : Number.isFinite(Number(data.shippingCents))
+                                ? Number(data.shippingCents)
+                                : null,
+
                     freeShippingThresholdCents: Number.isFinite(Number(data.freeShippingThresholdCents))
                         ? Number(data.freeShippingThresholdCents)
                         : 0,
@@ -827,9 +956,13 @@ export function ShopProvider({ children }) {
                     setQuoteError(err.message || "Errore quote");
                     setQuoteErrors({});
                 }
+
             } finally {
-                setQuoteLoading(false);
+                if (!controller.signal.aborted) {
+                    setQuoteLoading(false);
+                }
             }
+
         }
 
         fetchQuote();

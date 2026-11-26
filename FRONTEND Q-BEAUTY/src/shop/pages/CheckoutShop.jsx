@@ -29,6 +29,22 @@ export default function CheckoutShop() {
 
     const { user, loading, authFetch } = useAuth();
 
+    const quoteItems = Array.isArray(quote?.items) ? quote.items : [];
+
+    const quoteReady =
+        !quoteLoading &&
+        !quoteError &&
+        cart.length > 0 &&
+        quoteItems.length === cart.length &&
+        cart.every((product) =>
+            quoteItems.some(
+                (item) =>
+                    String(item?.productRef || "") === String(product.id) &&
+                    Number(item?.qty) === Number(product.qty)
+            )
+        );
+
+
     const [form, setForm] = useState({
         name: "",
         surname: "",
@@ -654,8 +670,18 @@ export default function CheckoutShop() {
         };
     }
 
+
     async function confirmOrderAndPay() {
+        if (!quoteReady) {
+            setSubmitError(
+                quoteError ||
+                "Il preventivo del carrello non è ancora valido. Torna al carrello e riprova."
+            );
+            return;
+        }
+
         if (!cart.length) {
+
             setSubmitError("Il carrello è vuoto.");
             return;
         }
@@ -773,8 +799,18 @@ export default function CheckoutShop() {
         }
     }
 
+
     async function confirmOrderBankTransfer() {
+        if (!quoteReady) {
+            setSubmitError(
+                quoteError ||
+                "Il preventivo del carrello non è ancora valido. Torna al carrello e riprova."
+            );
+            return;
+        }
+
         if (!cart.length) {
+
             setSubmitError("Il carrello è vuoto.");
             return;
         }
@@ -1624,8 +1660,23 @@ export default function CheckoutShop() {
                             {quoteError && <div className="alert alert-warning py-2 mb-2">{quoteError}</div>}
 
                             <div className="mt-2" style={{ fontSize: 14 }}>
+
                                 {cart.map((p) => {
-                                    const lineTotalCents = toCents(p.price) * p.qty;
+                                    const quoteItem = quoteItems.find(
+                                        (item) =>
+                                            String(item?.productRef || "") === String(p.id) &&
+                                            Number(item?.qty) === Number(p.qty)
+                                    );
+
+                                    const backendLineCents = quoteItem?.lineTotalCents;
+
+                                    const lineTotalCents =
+                                        quoteReady &&
+                                            backendLineCents != null &&
+                                            Number.isFinite(Number(backendLineCents))
+                                            ? Number(backendLineCents)
+                                            : toCents(p.price) * p.qty;
+
                                     return (
                                         <div key={p.id} className="d-flex justify-content-between">
                                             <span>
@@ -1635,6 +1686,7 @@ export default function CheckoutShop() {
                                         </div>
                                     );
                                 })}
+
                             </div>
 
                             <hr />
@@ -1644,17 +1696,28 @@ export default function CheckoutShop() {
                                 const discountCents = Number(quote?.discountCents) || 0;
                                 const discountedTotalCents = Math.max(0, subtotalCents - discountCents);
 
-                                const shippingCents = Number.isFinite(Number(quote?.shippingCents))
-                                    ? Number(quote.shippingCents)
-                                    : 0;
+
+                                const shippingCents =
+                                    quote?.shippingCents == null || quote?.shippingCents === ""
+                                        ? null
+                                        : Number.isFinite(Number(quote.shippingCents)) &&
+                                            Number(quote.shippingCents) >= 0
+                                            ? Number(quote.shippingCents)
+                                            : null;
+
 
                                 const freeShippingThresholdCents = Number.isFinite(Number(quote?.freeShippingThresholdCents))
                                     ? Number(quote.freeShippingThresholdCents)
                                     : 0;
 
-                                const totalCents = Number.isFinite(Number(quote?.totalCents))
-                                    ? Number(quote.totalCents)
-                                    : discountedTotalCents + shippingCents;
+                                const totalCents =
+                                    quote?.totalCents != null &&
+                                        Number.isFinite(Number(quote.totalCents))
+                                        ? Number(quote.totalCents)
+                                        : shippingCents != null
+                                            ? discountedTotalCents + shippingCents
+                                            : null;
+
 
                                 const remainingCents =
                                     shippingCents > 0 && freeShippingThresholdCents > 0
@@ -1680,7 +1743,15 @@ export default function CheckoutShop() {
 
                                         <div className="d-flex justify-content-between mt-2">
                                             <span>Spedizione</span>
-                                            <strong>{shippingCents === 0 ? "Gratis" : formatEURFromCents(shippingCents)}</strong>
+
+                                            <strong>
+                                                {shippingCents == null
+                                                    ? "Da calcolare"
+                                                    : shippingCents === 0
+                                                        ? "Gratis"
+                                                        : formatEURFromCents(shippingCents)}
+                                            </strong>
+
                                         </div>
 
                                         {shippingCents > 0 && remainingCents > 0 ? (
@@ -1696,8 +1767,14 @@ export default function CheckoutShop() {
                                         <hr />
 
                                         <div className="d-flex justify-content-between">
+
                                             <span>Totale ordine</span>
-                                            <strong>{formatEURFromCents(totalCents)}</strong>
+                                            <strong>
+                                                {shippingCents == null || totalCents == null
+                                                    ? "In attesa del calcolo spedizione"
+                                                    : formatEURFromCents(totalCents)}
+                                            </strong>
+
                                         </div>
                                     </>
                                 );
@@ -1719,12 +1796,16 @@ export default function CheckoutShop() {
                                 </Link>
                             </div>
 
-                            <button className="btn btn-primary mt-3" onClick={confirmOrderAndPay} disabled={
-                                busy ||
-                                addressesLoading ||
-                                (isVatUser && !addressesLoaded) ||
-                                isVatBillingIncomplete
-                            }
+                            <button className="btn btn-primary mt-3" onClick={confirmOrderAndPay}
+
+                                disabled={
+                                    !quoteReady ||
+                                    busy ||
+                                    addressesLoading ||
+                                    (isVatUser && !addressesLoaded) ||
+                                    isVatBillingIncomplete
+                                }
+
                             >
                                 {submitting ? "Creo ordine..." : paying ? "Apro Stripe..." : "Conferma e paga"}
                             </button>
@@ -1733,12 +1814,15 @@ export default function CheckoutShop() {
                                 type="button"
                                 className="btn btn-outline-light mt-2 w-100"
                                 onClick={confirmOrderBankTransfer}
+
                                 disabled={
+                                    !quoteReady ||
                                     busy ||
                                     addressesLoading ||
                                     (isVatUser && !addressesLoaded) ||
                                     isVatBillingIncomplete
                                 }
+
                             >
                                 {banking ? "Creo l’ordine..." : "Paga con bonifico"}
                             </button>

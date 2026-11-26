@@ -22,13 +22,25 @@ export default function ProductDetailShop() {
     const [qty, setQty] = useState(1);
 
     const isPiva = user?.customerType === "piva";
+
+
     const SET_PRODUCT_ID = "SET EXPERIENCE";
+    const KIT_PRODUCT_ID = "KIT SALON EXPERIENCE";
+
     const SET_ID_NORM = SET_PRODUCT_ID.trim().toLowerCase();
+    const KIT_ID_NORM = KIT_PRODUCT_ID.trim().toLowerCase();
+
     const SET_COMPONENT_IDS = [
         "CREMA IDRATANTE CHERATOLITICA",
         "BURRO EMOLLIENTE",
         "SPRAY IGIENIZZANTE",
     ];
+
+    const KIT_COMPONENT_IDS = [
+        ...SET_COMPONENT_IDS,
+        "KERATO5",
+    ];
+
 
     function normalizeProductKey(v) {
         return String(v || "").trim().toUpperCase();
@@ -60,28 +72,81 @@ export default function ProductDetailShop() {
         );
     }
 
-    function getSetBaseAvailableQty() {
-        const values = SET_COMPONENT_IDS.map((componentId) => {
+
+    function getBundleComponentIds(p) {
+        const pid = normalizeProductKey(p?.productId || p?.id);
+
+        if (pid === normalizeProductKey(SET_PRODUCT_ID)) {
+            return SET_COMPONENT_IDS;
+        }
+
+        if (pid === normalizeProductKey(KIT_PRODUCT_ID)) {
+            return KIT_COMPONENT_IDS;
+        }
+
+        return null;
+    }
+
+    function getCartQtyForBundle(bundleProductId) {
+        const bundle = findProductByProductId(bundleProductId);
+        return bundle ? getCartQtyForProduct(bundle) : 0;
+    }
+
+    function getBundleBaseAvailableQty(bundleProduct) {
+        const componentIds = getBundleComponentIds(bundleProduct);
+        if (!componentIds) return 0;
+
+        const values = componentIds.map((componentId) => {
             const component = findProductByProductId(componentId);
-            if (!component) return 0;
+
+            if (!component || component.isActive === false) {
+                return 0;
+            }
+
             return getProductStockQty(component);
         });
 
-        return values.length ? Math.min(...values) : 0;
+        return Math.min(...values);
     }
 
-    function getSetAvailableQty() {
-        const values = SET_COMPONENT_IDS.map((componentId) => {
-            const component = findProductByProductId(componentId);
-            if (!component) return 0;
+    function getRemainingComponentQty(componentId) {
+        const component = findProductByProductId(componentId);
 
-            const stockQty = getProductStockQty(component);
-            const inCartQty = getCartQtyForProduct(component);
+        if (!component || component.isActive === false) {
+            return 0;
+        }
 
-            return Math.max(0, stockQty - inCartQty);
-        });
+        const key = normalizeProductKey(componentId);
+        const stockQty = getProductStockQty(component);
+        const singleQty = getCartQtyForProduct(component);
 
-        return values.length ? Math.min(...values) : 0;
+        const setQty = SET_COMPONENT_IDS.some(
+            (id) => normalizeProductKey(id) === key
+        )
+            ? getCartQtyForBundle(SET_PRODUCT_ID)
+            : 0;
+
+        const kitQty = KIT_COMPONENT_IDS.some(
+            (id) => normalizeProductKey(id) === key
+        )
+            ? getCartQtyForBundle(KIT_PRODUCT_ID)
+            : 0;
+
+        return Math.max(
+            0,
+            stockQty - singleQty - setQty - kitQty
+        );
+    }
+
+    function getBundleAvailableQty(bundleProduct) {
+        const componentIds = getBundleComponentIds(bundleProduct);
+        if (!componentIds) return 0;
+
+        return Math.min(
+            ...componentIds.map((componentId) =>
+                getRemainingComponentQty(componentId)
+            )
+        );
     }
 
     const badgeObj = product?.badge;
@@ -99,41 +164,89 @@ export default function ProductDetailShop() {
         }
         : undefined;
 
-    const isSet = String(product?.productId || product?.id || "").trim().toLowerCase() === SET_ID_NORM;
+    const productKey = String(
+        product?.productId || product?.id || ""
+    ).trim().toLowerCase();
+
+    const isSet = productKey === SET_ID_NORM;
+    const isKit = productKey === KIT_ID_NORM;
+    const isBundle = isSet || isKit;
 
     const inCartQty = product ? getCartQtyForProduct(product) : 0;
     const stockQty = getProductStockQty(product);
 
-    const setBaseAvailableQty = isSet
-        ? (products.length ? getSetBaseAvailableQty() : stockQty)
+    const setBaseAvailableQty = isBundle
+        ? (products.length ? getBundleBaseAvailableQty(product) : 0)
         : null;
 
-    const available = product
-        ? (
-            isSet
-                ? (products.length ? getSetAvailableQty() : Math.max(0, stockQty - inCartQty))
-                : Math.max(0, stockQty - inCartQty)
-        )
-        : 0;
+    const available = !product
+        ? 0
+        : products.length
+            ? (
+                isBundle
+                    ? getBundleAvailableQty(product)
+                    : getRemainingComponentQty(
+                        product.productId || product.id
+                    )
+            )
+            : (
+                isBundle
+                    ? 0
+                    : Math.max(0, stockQty - inCartQty)
+            );
 
-    const isOut = available <= 0;
+    const pivaPriceForValidation =
+        product?.pivaPriceCents == null ||
+            product?.pivaPriceCents === ""
+            ? NaN
+            : Number(product.pivaPriceCents);
 
-    const maxReachedInCart = isSet
-        ? (setBaseAvailableQty > 0 && available <= 0)
-        : (stockQty > 0 && inCartQty >= stockQty);
+    const missingPivaPrice =
+        isBundle &&
+        isPiva &&
+        (
+            !Number.isInteger(pivaPriceForValidation) ||
+            pivaPriceForValidation < 0
+        );
 
-    const basePriceCents = isSet
-        ? (isPiva ? 5400 : 6000)
-        : Number(product?.priceCents || 0);
+    const isOut = available <= 0 || missingPivaPrice;
 
-    const salePriceCents = Number(product?.salePriceCents);
+    const maxReachedInCart = !missingPivaPrice && (
+        isBundle
+            ? (setBaseAvailableQty > 0 && available <= 0)
+            : (stockQty > 0 && available <= 0)
+    );
+
+    const pivaPriceRaw = product?.pivaPriceCents;
+
+    const pivaPriceCents =
+        pivaPriceRaw == null || pivaPriceRaw === ""
+            ? null
+            : Number(pivaPriceRaw);
+
+    const hasValidPivaPrice =
+        pivaPriceCents !== null &&
+        Number.isFinite(pivaPriceCents) &&
+        pivaPriceCents >= 0;
+
+    const basePriceCents =
+        isBundle && isPiva && hasValidPivaPrice
+            ? Math.trunc(pivaPriceCents)
+            : Number(product?.priceCents || 0);
+
+    const salePriceCents = product?.salePriceCents == null
+        ? NaN
+        : Number(product.salePriceCents);
 
     const saleApplied =
-        !isSet &&
         Boolean(product?.saleEnabled) &&
-        Number.isFinite(salePriceCents) &&
+        Number.isInteger(salePriceCents) &&
         salePriceCents >= 0 &&
-        salePriceCents < basePriceCents;
+        (
+            isBundle
+                ? salePriceCents <= basePriceCents
+                : salePriceCents < basePriceCents
+        );
 
     const displayPriceCents = saleApplied
         ? Math.trunc(salePriceCents)
@@ -232,6 +345,31 @@ export default function ProductDetailShop() {
         return `${siteUrl}${raw.startsWith("/") ? raw : `/${raw}`}`;
     });
 
+
+    const seoStockQty = !product
+        ? 0
+        : isBundle
+            ? (products.length ? getBundleBaseAvailableQty(product) : 0)
+            : stockQty;
+
+    const seoBasePriceCents = Number(product?.priceCents || 0);
+
+    const seoSaleApplied =
+        Boolean(product?.saleEnabled) &&
+        Number.isInteger(salePriceCents) &&
+        salePriceCents >= 0 &&
+        (
+            isBundle
+                ? salePriceCents <= seoBasePriceCents
+                : salePriceCents < seoBasePriceCents
+        );
+
+    const seoPriceCents = seoSaleApplied
+        ? Math.trunc(salePriceCents)
+        : Math.trunc(seoBasePriceCents);
+
+
+
     const productStructuredData = product
         ? {
             "@context": "https://schema.org",
@@ -250,11 +388,13 @@ export default function ProductDetailShop() {
                 "@type": "Offer",
                 url: productUrl,
                 priceCurrency: "EUR",
-                price: (Number(displayPriceCents || 0) / 100).toFixed(2),
+                price: (seoPriceCents / 100).toFixed(2),
+
                 availability:
-                    Number(product?.stockQty ?? 0) > 0
+                    seoStockQty > 0
                         ? "https://schema.org/InStock"
                         : "https://schema.org/OutOfStock",
+
                 itemCondition: "https://schema.org/NewCondition",
             },
         }
@@ -570,17 +710,20 @@ export default function ProductDetailShop() {
                                             onClick={handleAdd}
                                             disabled={isOut}
                                         >
-                                            {isSet
-                                                ? setBaseAvailableQty <= 0
-                                                    ? "Esaurito"
-                                                    : maxReachedInCart
-                                                        ? "Quantità massima raggiunta"
-                                                        : "Aggiungi al carrello"
-                                                : stockQty <= 0
-                                                    ? "Esaurito"
-                                                    : maxReachedInCart
-                                                        ? "Quantità massima raggiunta"
-                                                        : "Aggiungi al carrello"}
+
+                                            {missingPivaPrice
+                                                ? "Prezzo P.IVA non disponibile"
+                                                : isBundle
+                                                    ? setBaseAvailableQty <= 0
+                                                        ? "Esaurito"
+                                                        : maxReachedInCart
+                                                            ? "Quantità massima raggiunta"
+                                                            : "Aggiungi al carrello"
+                                                    : stockQty <= 0
+                                                        ? "Esaurito"
+                                                        : maxReachedInCart
+                                                            ? "Quantità massima raggiunta"
+                                                            : "Aggiungi al carrello"}
                                         </button>
 
                                         <Link to="/shop/cart" className="btn shop-btn-outline">
@@ -610,7 +753,12 @@ export default function ProductDetailShop() {
                                     </div>
 
                                     <div className="product-detail-price">
-                                        {oldPriceCents ? (
+                                        {missingPivaPrice ? (
+                                            <div className="product-detail-price-now text-muted">
+                                                Prezzo P.IVA non disponibile
+                                            </div>
+                                        ) : oldPriceCents ? (
+
                                             <div className="product-detail-price-row">
                                                 <div className="product-detail-price-old">
                                                     {formatEURFromCents(oldPriceCents)}
