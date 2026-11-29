@@ -46,7 +46,7 @@ export default function PopupSpedizioni() {
                     ×
                 </button>
 
-                <div className="popup-spedizioni__eyebrow">AVVISO SPEDIZIONI BLACK FRIDAY</div>
+                <div className="popup-spedizioni__eyebrow">AVVISO SPEDIZIONI</div>
 
                 <div className="popup-spedizioni__titleWrap">
                     {/* <span className="diamond_small" aria-hidden="true" /> */}
