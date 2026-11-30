@@ -47,7 +47,9 @@ export default function AdminUsers() {
 
     const [q, setQ] = useState("");
     const [customerTypeFilter, setCustomerTypeFilter] = useState("");
+    const [purchaseFilter, setPurchaseFilter] = useState("");
     const [openId, setOpenId] = useState(null);
+    const [copiedEmailId, setCopiedEmailId] = useState(null);
 
     const qs = useMemo(() => {
         const sp = new URLSearchParams();
@@ -55,8 +57,9 @@ export default function AdminUsers() {
         sp.set("limit", String(limit));
         if (q.trim()) sp.set("q", q.trim());
         if (customerTypeFilter) sp.set("customerType", customerTypeFilter);
+        if (purchaseFilter) sp.set("purchaseFilter", purchaseFilter);
         return sp.toString();
-    }, [page, limit, q, customerTypeFilter]);
+    }, [page, limit, q, customerTypeFilter, purchaseFilter]);
 
     async function apiFetch(path, options = {}) {
         let res;
@@ -149,6 +152,24 @@ export default function AdminUsers() {
                     <option value="piva">Partita IVA</option>
                 </select>
 
+                <select
+                    className="form-select"
+                    style={{ maxWidth: 240 }}
+                    value={purchaseFilter}
+                    onChange={(e) => {
+                        setPage(1);
+                        setPurchaseFilter(e.target.value);
+                    }}
+                >
+                    <option value="">Tutti gli acquisti</option>
+                    <option value="never">Mai acquistato</option>
+                    <option value="30">Inattivi da almeno 30 giorni</option>
+                    <option value="60">Inattivi da almeno 60 giorni</option>
+                    <option value="90">Inattivi da almeno 90 giorni</option>
+                    <option value="180">Inattivi da almeno 180 giorni</option>
+                    <option value="365">Inattivi da almeno 365 giorni</option>
+                </select>
+
                 <div className="ms-auto d-flex gap-2 align-items-center">
                     <button
                         className="btn btn-outline-secondary"
@@ -203,36 +224,145 @@ export default function AdminUsers() {
                             key={u._id}
                             className={`list-group-item ${isOpen ? "border border-primary" : ""}`}
                         >
-                            <button
-                                type="button"
-                                className="btn p-0 border-0 bg-transparent w-100 text-start"
-                                onClick={() => setOpenId((prev) => (prev === u._id ? null : u._id))}
-                                aria-expanded={isOpen}
-                            >
-                                <div className="d-flex justify-content-between align-items-start gap-3">
-                                    <div>
+                            <div className="d-flex justify-content-between align-items-start gap-3 flex-wrap">
+
+                                {/* Colonna sinistra: nome, tipologia ed email */}
+                                <div style={{ minWidth: 0, flex: "1 1 230px" }}>
+
+                                    <button
+                                        type="button"
+                                        className="btn p-0 border-0 bg-transparent text-start"
+                                        onClick={() => setOpenId((prev) => (prev === u._id ? null : u._id))}
+                                        aria-expanded={isOpen}
+                                    >
                                         <div className="fw-semibold">
                                             {fullName}
                                         </div>
-                                        <div className="d-flex flex-wrap gap-2 align-items-center" style={{ fontSize: 13 }}>
-                                            <span className="text-muted">
-                                                {u?.email || "-"}
+
+                                        <div
+                                            className="d-flex flex-wrap gap-2 align-items-center"
+                                            style={{ fontSize: 13 }}
+                                        >
+                                            <span className={customerType.badgeClass}>
+                                                {customerType.label}
                                             </span>
-                                            <span className={customerType.badgeClass}>{customerType.label}</span>
+
                                             {u?.customerType === "piva" && !hasBillingAddress ? (
-                                                <span className="badge text-bg-danger">Sede legale mancante</span>
+                                                <span className="badge text-bg-danger">
+                                                    Sede legale mancante
+                                                </span>
                                             ) : null}
                                         </div>
-                                    </div>
+                                    </button>
 
-                                    <div className="text-end">
-                                        <div className="text-muted" style={{ fontSize: 13 }}>Registrato il</div>
-                                        <div className="fw-semibold" style={{ fontSize: 14 }}>
-                                            {formatDate(u?.createdAt)}
-                                        </div>
+                                    {/* Email e icona copia */}
+                                    <div
+                                        className="d-flex flex-wrap gap-2 align-items-center mt-2"
+                                        style={{ fontSize: 13 }}
+                                    >
+                                        <span
+                                            className="text-muted"
+                                            style={{ overflowWrap: "anywhere" }}
+                                        >
+                                            {u?.email || "-"}
+                                        </span>
+
+                                        <button
+                                            type="button"
+                                            className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center justify-content-center p-1"
+                                            style={{ width: 28, height: 28 }}
+                                            disabled={!u?.email}
+                                            aria-label={copiedEmailId === u._id ? "Email copiata" : "Copia email"}
+                                            title={copiedEmailId === u._id ? "Email copiata" : "Copia email"}
+                                            onClick={async () => {
+                                                try {
+                                                    await navigator.clipboard.writeText(String(u.email));
+                                                    setCopiedEmailId(u._id);
+
+                                                    setTimeout(() => {
+                                                        setCopiedEmailId((current) =>
+                                                            current === u._id ? null : current
+                                                        );
+                                                    }, 1800);
+                                                } catch (err) {
+                                                    console.error("Errore copia email:", err);
+                                                }
+                                            }}
+                                        >
+                                            {copiedEmailId === u._id ? (
+                                                <svg
+                                                    width="16"
+                                                    height="16"
+                                                    viewBox="0 0 24 24"
+                                                    fill="none"
+                                                    stroke="#198754"
+                                                    strokeWidth="2"
+                                                    strokeLinecap="round"
+                                                    strokeLinejoin="round"
+                                                    aria-hidden="true"
+                                                >
+                                                    <path d="M20 6 9 17l-5-5" />
+                                                </svg>
+                                            ) : (
+                                                <svg
+                                                    width="16"
+                                                    height="16"
+                                                    viewBox="0 0 24 24"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    strokeWidth="2"
+                                                    strokeLinecap="round"
+                                                    strokeLinejoin="round"
+                                                    aria-hidden="true"
+                                                >
+                                                    <rect x="8" y="8" width="13" height="13" rx="2" />
+                                                    <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
+                                                </svg>
+                                            )}
+                                        </button>
                                     </div>
                                 </div>
-                            </button>
+
+                                {/* Colonna destra: registrazione e acquisti */}
+                                <button
+                                    type="button"
+                                    className="btn p-0 border-0 bg-transparent text-end"
+                                    onClick={() => setOpenId((prev) => (prev === u._id ? null : u._id))}
+                                    aria-expanded={isOpen}
+                                    style={{ flex: "0 0 auto" }}
+                                >
+                                    <div style={{ fontSize: 13 }}>
+                                        <span className="text-muted">Registrato il: </span>
+                                        <span className="fw-semibold">
+                                            {formatDate(u?.createdAt)}
+                                        </span>
+                                    </div>
+
+                                    <div style={{ fontSize: 13 }}>
+                                        <span className="text-muted">Ultimo acquisto: </span>
+                                        <span className="fw-semibold">
+                                            {u?.lastPurchaseAt
+                                                ? formatDate(u.lastPurchaseAt)
+                                                : "Mai acquistato"}
+                                        </span>
+                                    </div>
+
+                                    <div className="text-muted" style={{ fontSize: 12 }}>
+                                        {u?.lastPurchaseAt ? (
+                                            <>
+                                                {Math.max(
+                                                    0,
+                                                    Math.floor(
+                                                        (Date.now() - new Date(u.lastPurchaseAt).getTime()) /
+                                                        86400000
+                                                    )
+                                                )} giorni fa ·{" "}
+                                            </>
+                                        ) : null}
+                                        {u?.paidOrderCount || 0} acquisti validi
+                                    </div>
+                                </button>
+                            </div>
 
                             {isOpen ? (
                                 <div className="mt-3 pt-3 border-top">

@@ -216,7 +216,17 @@ async function adminUsers(req, res) {
             ? String(req.query.customerType).trim().toLowerCase()
             : undefined;
 
-        const result = await adminListUsers({ page, limit, q, customerType });
+        const purchaseFilter = req.query?.purchaseFilter
+            ? String(req.query.purchaseFilter).trim().toLowerCase()
+            : undefined;
+
+        const result = await adminListUsers({
+            page,
+            limit,
+            q,
+            customerType,
+            purchaseFilter,
+        });
         return res.json(result);
     } catch (err) {
         const status = err.status || 500;

@@ -752,7 +752,7 @@ async function resetPasswordWithToken(token, newPassword) {
     return { ok: true };
 }
 
-async function adminListUsers({ page = 1, limit = 20, q, customerType } = {}) {
+async function adminListUsers({ page = 1, limit = 20, q, customerType, purchaseFilter } = {}) {
     const safePage = Math.max(1, Number(page) || 1);
     const safeLimit = Math.min(100, Math.max(1, Number(limit) || 20));
     const skip = (safePage - 1) * safeLimit;
@@ -779,6 +779,57 @@ async function adminListUsers({ page = 1, limit = 20, q, customerType } = {}) {
         ];
     }
 
+    const normalizedPurchaseFilter = String(purchaseFilter || "")
+        .trim()
+        .toLowerCase();
+
+    const validPurchaseStatuses = [
+        "paid",
+        "processing",
+        "shipped",
+        "completed",
+    ];
+
+    if (normalizedPurchaseFilter === "never") {
+        // Utenti senza ordini effettivamente acquistati.
+        const purchasedUserIds = await Order.distinct("user", {
+            status: { $in: validPurchaseStatuses },
+        });
+
+        filter._id = { $nin: purchasedUserIds };
+        filter.role = { $ne: "admin" };
+    } else if (["30", "60", "90", "180", "365"].includes(normalizedPurchaseFilter)) {
+        const days = Number(normalizedPurchaseFilter);
+        const cutoffDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+        // Trova l'ultimo acquisto valido di ogni cliente,
+        // considerando tutti gli ordini presenti nel database.
+        const inactiveCustomers = await Order.aggregate([
+            {
+                $match: {
+                    status: { $in: validPurchaseStatuses },
+                },
+            },
+            {
+                $group: {
+                    _id: "$user",
+                    lastPurchaseAt: { $max: "$createdAt" },
+                },
+            },
+            {
+                $match: {
+                    lastPurchaseAt: { $lte: cutoffDate },
+                },
+            },
+        ]);
+
+        filter._id = {
+            $in: inactiveCustomers.map((customer) => customer._id).filter(Boolean),
+        };
+
+        filter.role = { $ne: "admin" };
+    }
+
     const total = await User.countDocuments(filter);
 
     const users = await User.find(filter)
@@ -793,6 +844,14 @@ async function adminListUsers({ page = 1, limit = 20, q, customerType } = {}) {
     const userIds = users.map((u) => u?._id).filter(Boolean);
 
     let ordersByUser = new Map();
+    let purchaseStatsByUser = new Map();
+
+    const PURCHASE_STATUSES = new Set([
+        "paid",
+        "processing",
+        "shipped",
+        "completed",
+    ]);
 
     const billingAddressIds = users
         .map((u) => u?.billingAddressRef)
@@ -820,7 +879,7 @@ async function adminListUsers({ page = 1, limit = 20, q, customerType } = {}) {
     if (userIds.length) {
         const orders = await Order.find({ user: { $in: userIds } })
             .sort({ createdAt: -1 })
-            .select("user publicId")
+            .select("user publicId status createdAt")
             .lean();
 
         ordersByUser = orders.reduce((map, order) => {
@@ -830,6 +889,23 @@ async function adminListUsers({ page = 1, limit = 20, q, customerType } = {}) {
             const current = map.get(key) || [];
             if (order?.publicId) current.push(String(order.publicId));
             map.set(key, current);
+
+            if (PURCHASE_STATUSES.has(order?.status)) {
+                const stats = purchaseStatsByUser.get(key) || {
+                    paidOrderCount: 0,
+                    lastPurchaseAt: null,
+                };
+
+                stats.paidOrderCount += 1;
+
+                // Gli ordini sono già ordinati dal più recente.
+                if (!stats.lastPurchaseAt && order?.createdAt) {
+                    stats.lastPurchaseAt = order.createdAt;
+                }
+
+                purchaseStatsByUser.set(key, stats);
+            }
+
             return map;
         }, new Map());
     }
@@ -840,6 +916,8 @@ async function adminListUsers({ page = 1, limit = 20, q, customerType } = {}) {
             ? billingAddressesById.get(String(user.billingAddressRef)) || null
             : null,
         orders: ordersByUser.get(String(user._id)) || [],
+        paidOrderCount: purchaseStatsByUser.get(String(user._id))?.paidOrderCount || 0,
+        lastPurchaseAt: purchaseStatsByUser.get(String(user._id))?.lastPurchaseAt || null,
     }));
 
     return {
