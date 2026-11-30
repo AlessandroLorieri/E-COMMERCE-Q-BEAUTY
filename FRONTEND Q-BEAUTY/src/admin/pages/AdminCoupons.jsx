@@ -322,13 +322,13 @@ export default function AdminCoupons() {
 
         const rules = Array.isArray(c.rules) ? c.rules : [];
         const selectedProductIds = rules
-    .map((r) => {
-        const rawId = String(r?.productId?._id || r?.productId || "").trim();
-        const product = productsById.get(rawId);
+            .map((r) => {
+                const rawId = String(r?.productId?._id || r?.productId || "").trim();
+                const product = productsById.get(rawId);
 
-        return String(product?._id || rawId).trim();
-    })
-    .filter(Boolean);
+                return String(product?._id || rawId).trim();
+            })
+            .filter(Boolean);
 
         let discountType = "percent";
         let discountValue = "10";
@@ -634,6 +634,36 @@ export default function AdminCoupons() {
 
                                         <div className="fw-semibold">
                                             {renderCouponDiscount(c)}
+                                        </div>
+
+                                        <div className="text-muted small mt-3 mb-1">
+                                            Cumulabilità:
+                                        </div>
+
+                                        <div className="d-flex flex-column gap-2">
+                                            <div className="d-flex flex-wrap align-items-center gap-2">
+                                                <span className="small">Primo acquisto -10%:</span>
+                                                <span
+                                                    className={`badge ${c.combinableWithFirstPurchaseDiscount === false
+                                                            ? "text-bg-secondary"
+                                                            : "text-bg-success"
+                                                        }`}
+                                                >
+                                                    {c.combinableWithFirstPurchaseDiscount === false ? "No" : "Sì"}
+                                                </span>
+                                            </div>
+
+                                            <div className="d-flex flex-wrap align-items-center gap-2">
+                                                <span className="small">Partita IVA -15%:</span>
+                                                <span
+                                                    className={`badge ${c.combinableWithPivaDiscount === false
+                                                            ? "text-bg-secondary"
+                                                            : "text-bg-success"
+                                                        }`}
+                                                >
+                                                    {c.combinableWithPivaDiscount === false ? "No" : "Sì"}
+                                                </span>
+                                            </div>
                                         </div>
                                     </div>
 
