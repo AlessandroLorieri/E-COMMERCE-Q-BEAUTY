@@ -120,6 +120,12 @@ async function createCoupon(payload) {
             maxUses,
             usedCount: 0,
             rules,
+
+            combinableWithFirstPurchaseDiscount:
+                payload?.combinableWithFirstPurchaseDiscount !== false,
+
+            combinableWithPivaDiscount:
+                payload?.combinableWithPivaDiscount !== false,
         });
     } catch (e) {
         if (e && e.code === 11000) {
@@ -134,6 +140,7 @@ async function createCoupon(payload) {
 
 async function updateCoupon(id, payload) {
     const coupon = await Coupon.findById(id);
+
     if (!coupon) {
         const err = new Error("Coupon not found");
         err.status = 404;
@@ -189,6 +196,24 @@ async function updateCoupon(id, payload) {
         if (ruleErrors.some(Boolean)) errors.rules = ruleErrors;
         if (!rules.length) errors.rules = errors.rules || "Serve almeno 1 regola prodotto";
         coupon.rules = rules;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(payload || {}, "combinableWithFirstPurchaseDiscount")) {
+        if (typeof payload.combinableWithFirstPurchaseDiscount !== "boolean") {
+            errors.combinableWithFirstPurchaseDiscount = "Valore non valido";
+        } else {
+            coupon.combinableWithFirstPurchaseDiscount =
+                payload.combinableWithFirstPurchaseDiscount;
+        }
+    }
+
+    if (Object.prototype.hasOwnProperty.call(payload || {}, "combinableWithPivaDiscount")) {
+        if (typeof payload.combinableWithPivaDiscount !== "boolean") {
+            errors.combinableWithPivaDiscount = "Valore non valido";
+        } else {
+            coupon.combinableWithPivaDiscount =
+                payload.combinableWithPivaDiscount;
+        }
     }
 
     if (Object.keys(errors).length) {

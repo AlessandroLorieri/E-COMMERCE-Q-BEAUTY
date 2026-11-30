@@ -97,6 +97,9 @@ export default function AdminCoupons() {
         discountType: "percent",
         discountValue: "10",
 
+        combinableWithFirstPurchaseDiscount: true,
+        combinableWithPivaDiscount: true,
+
         selectedProductIds: [],
     });
 
@@ -301,6 +304,8 @@ export default function AdminCoupons() {
             maxUses: "",
             discountType: "percent",
             discountValue: "10",
+            combinableWithFirstPurchaseDiscount: true,
+            combinableWithPivaDiscount: true,
             selectedProductIds: [],
         });
         setFormErrors({});
@@ -317,8 +322,13 @@ export default function AdminCoupons() {
 
         const rules = Array.isArray(c.rules) ? c.rules : [];
         const selectedProductIds = rules
-            .map((r) => String(r?.productId?._id || r?.productId || "").trim())
-            .filter(Boolean);
+    .map((r) => {
+        const rawId = String(r?.productId?._id || r?.productId || "").trim();
+        const product = productsById.get(rawId);
+
+        return String(product?._id || rawId).trim();
+    })
+    .filter(Boolean);
 
         let discountType = "percent";
         let discountValue = "10";
@@ -348,6 +358,13 @@ export default function AdminCoupons() {
             maxUses: c?.maxUses != null ? String(c.maxUses) : "",
             discountType,
             discountValue,
+
+            combinableWithFirstPurchaseDiscount:
+                c.combinableWithFirstPurchaseDiscount !== false,
+
+            combinableWithPivaDiscount:
+                c.combinableWithPivaDiscount !== false,
+
             selectedProductIds,
         });
 
@@ -438,6 +455,13 @@ export default function AdminCoupons() {
                     ? localDateTimeToIso(endsAtRaw)
                     : null,
                 maxUses: parsedMaxUses,
+
+                combinableWithFirstPurchaseDiscount:
+                    !!form.combinableWithFirstPurchaseDiscount,
+
+                combinableWithPivaDiscount:
+                    !!form.combinableWithPivaDiscount,
+
                 rules: rulesOut,
             },
         };
@@ -808,6 +832,61 @@ export default function AdminCoupons() {
                             {formErrors.discountValue ? <div className="invalid-feedback">{formErrors.discountValue}</div> : null}
                             <div className="form-text">
                                 {form.discountType === "fixed" ? "EUR per unità (verrà convertito in cents)." : "1..100"}
+                            </div>
+                        </div>
+
+                        <div className="col-12">
+                            <hr className="my-2" />
+
+                            <h6 className="mb-3">Cumulabilità con gli sconti automatici</h6>
+
+                            <div className="form-check mb-2">
+                                <input
+                                    className="form-check-input"
+                                    type="checkbox"
+                                    id="combinableWithFirstPurchaseDiscount"
+                                    checked={!!form.combinableWithFirstPurchaseDiscount}
+                                    onChange={(e) =>
+                                        setForm((f) => ({
+                                            ...f,
+                                            combinableWithFirstPurchaseDiscount: e.target.checked,
+                                        }))
+                                    }
+                                    disabled={loading}
+                                />
+                                <label
+                                    className="form-check-label"
+                                    htmlFor="combinableWithFirstPurchaseDiscount"
+                                >
+                                    Cumulabile con sconto primo acquisto -10%
+                                </label>
+                            </div>
+
+                            <div className="form-check">
+                                <input
+                                    className="form-check-input"
+                                    type="checkbox"
+                                    id="combinableWithPivaDiscount"
+                                    checked={!!form.combinableWithPivaDiscount}
+                                    onChange={(e) =>
+                                        setForm((f) => ({
+                                            ...f,
+                                            combinableWithPivaDiscount: e.target.checked,
+                                        }))
+                                    }
+                                    disabled={loading}
+                                />
+                                <label
+                                    className="form-check-label"
+                                    htmlFor="combinableWithPivaDiscount"
+                                >
+                                    Cumulabile con sconto Partita IVA -15%
+                                </label>
+                            </div>
+
+                            <div className="form-text mt-2">
+                                Deseleziona uno sconto per impedirne la cumulabilità
+                                con questo coupon.
                             </div>
                         </div>
 

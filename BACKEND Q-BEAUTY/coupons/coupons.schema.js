@@ -33,6 +33,16 @@ const CouponSchema = new mongoose.Schema(
 
         rules: { type: [CouponRuleSchema], default: [] },
 
+        combinableWithFirstPurchaseDiscount: {
+            type: Boolean,
+            default: true,
+        },
+
+        combinableWithPivaDiscount: {
+            type: Boolean,
+            default: true,
+        },
+
         ownerUser: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",

@@ -860,6 +860,12 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
             if (slug) ruleMap.set(slug, r);
         }
 
+        const couponBlocksAutomaticDiscount =
+            (discountType === "first10" &&
+                coupon.combinableWithFirstPurchaseDiscount === false) ||
+            (discountType === "piva15" &&
+                coupon.combinableWithPivaDiscount === false);
+
         for (let i = 0; i < resolvedItems.length; i++) {
             const it = resolvedItems[i];
             const isSetLine = normProductId(it.productSlug || "") === SET_ID_NORM;
@@ -877,9 +883,14 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
             const type = String(rule.type || "").trim();
             const value = Number(rule.value);
 
+            const replacesAutomaticDiscount =
+                couponBlocksAutomaticDiscount &&
+                (Number(alloc[i]) || 0) > 0;
+
             const lineBeforeCoupon = Math.max(
                 0,
-                (Number(it.lineTotalCents) || 0) - (Number(alloc[i]) || 0)
+                (Number(it.lineTotalCents) || 0) -
+                (replacesAutomaticDiscount ? 0 : (Number(alloc[i]) || 0))
             );
 
             let lineDiscount = 0;
@@ -906,6 +917,14 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
 
             if (lineDiscount > lineBeforeCoupon) lineDiscount = lineBeforeCoupon;
 
+            if (replacesAutomaticDiscount && lineDiscount > 0) {
+                globalDiscountCents = Math.max(
+                    0,
+                    globalDiscountCents - (Number(alloc[i]) || 0)
+                );
+                alloc[i] = 0;
+            }
+
             it.couponDiscountCents = lineDiscount;
             couponDiscountCents += lineDiscount;
         }
@@ -918,6 +937,11 @@ async function computeQuote(userId, itemsRaw, couponCodeRaw, partnerCouponCodeRa
         }
 
         couponCodeApplied = code;
+    }
+
+    if (globalDiscountCents === 0) {
+        globalLabel = null;
+        discountType = "none";
     }
 
     const discountCents = globalDiscountCents + couponDiscountCents;

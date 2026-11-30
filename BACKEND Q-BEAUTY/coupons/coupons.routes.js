@@ -61,6 +61,8 @@ function normalizeCouponBody(req, res, next) {
         "endsAt",
         "maxUses",
         "rules",
+        "combinableWithFirstPurchaseDiscount",
+        "combinableWithPivaDiscount",
     ];
 
     const body = pick(raw, allowed);
