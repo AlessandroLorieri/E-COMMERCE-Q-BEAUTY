@@ -975,7 +975,7 @@ export default function CheckoutShop() {
                 noindex
             />
 
-            <PopupSpedizioni />
+            {/*<PopupSpedizioni /> */}
 
             <div className="container py-4 shop-checkout" style={{ maxWidth: 820 }}>
                 <div className="d-flex justify-content-between align-items-center mb-3">
